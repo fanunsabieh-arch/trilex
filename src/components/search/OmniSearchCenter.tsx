@@ -787,6 +787,7 @@ export function OmniSearchCenter({
                     {lookupState.response.sourceStatuses.map((s) => (
                       <span
                         key={s.name}
+                        title={s.error}
                         className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 ${
                           s.ok
                             ? 'bg-emerald-500/10 text-emerald-400'
@@ -799,7 +800,10 @@ export function OmniSearchCenter({
                           }`}
                         />
                         {s.name}
-                        {!s.ok && ' (已降级)'}
+                        {!s.ok &&
+                          (s.name === '国立国语院' && s.error && !s.error.startsWith('Error') && s.error.length <= 16
+                            ? ` (${s.error})`
+                            : ' (已降级)')}
                       </span>
                     ))}
                   </div>

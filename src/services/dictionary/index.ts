@@ -30,7 +30,7 @@ export async function lookupOnlineDictionary(
     };
   }
 
-  const keySuffix = lang === 'ko' && options.krdictApiKey?.trim() ? ':krdict' : '';
+  const keySuffix = lang === 'ko' && options.krdictApiKey?.trim() ? ':krdict2' : '';
   const cacheKey = `${lang}:${normalizeTerm(cleanQuery, lang)}${keySuffix}`;
 
   if (!options.bypassCache) {

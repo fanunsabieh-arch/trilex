@@ -6,50 +6,100 @@ function xmlText(parent: Element, tagName: string): string {
   return parent.getElementsByTagName(tagName)[0]?.textContent?.trim() ?? '';
 }
 
+const KO_POS_MAP: Record<string, string> = {
+  명사: '名词',
+  동사: '动词',
+  형용사: '形容词',
+  부사: '副词',
+  대명사: '代词',
+  수사: '数词',
+  관형사: '冠词',
+  감탄사: '感叹词',
+  조사: '助词',
+  의존명사: '依存名词',
+  보조동사: '补助动词',
+  보조형용사: '补助形容词',
+  '품사 없음': '短语 / 表达',
+};
+
+const KO_GRADE_MAP: Record<string, string> = {
+  초급: '初级',
+  중급: '中级',
+  고급: '高级',
+};
+
+function formatKrDictError(code: string, message: string): string {
+  switch (code) {
+    case '020':
+      return '密钥未注册或填错';
+    case '021':
+      return '密钥暂未启用';
+    case '010':
+      return '今日配额已达上限';
+    case '103':
+      return '参数错误(num)';
+    default:
+      return message || `错误码 ${code}`;
+  }
+}
+
 async function fetchKrDictKo(
   query: string,
   apiKey: string,
   base: string,
 ): Promise<LookupResult[]> {
-  const url = `${base}/krdict/api/search?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&translated=y&trans_lang=11&num=6`;
-  const res = await fetchWithTimeout(url, {}, 4000);
+  // KrDict Open API strictly requires num between 10 and 100 (values < 10 fail with error 103!)
+  const url = `${base}/krdict/api/search?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&translated=y&trans_lang=11&num=10`;
+  const res = await fetchWithTimeout(url, {}, 6500);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const xmlTextBody = await res.text();
 
   const doc = new DOMParser().parseFromString(xmlTextBody, 'text/xml');
   const errorNode = doc.getElementsByTagName('error')[0];
   if (errorNode) {
-    throw new Error(xmlText(errorNode, 'message') || 'KrDict API Error');
+    const code = xmlText(errorNode, 'error_code');
+    const msg = xmlText(errorNode, 'message');
+    throw new Error(formatKrDictError(code, msg));
   }
 
   const items = Array.from(doc.getElementsByTagName('item'));
-  return items.slice(0, 5).map((el, idx) => {
+  return items.slice(0, 6).map((el, idx) => {
     const word = xmlText(el, 'word') || query.trim();
     const origin = xmlText(el, 'origin') || undefined;
-    const pos = xmlText(el, 'pos') || undefined;
+    const rawPos = xmlText(el, 'pos');
+    const pos = rawPos ? KO_POS_MAP[rawPos] ?? rawPos : undefined;
     const pron = xmlText(el, 'pronunciation');
     const actualPronunciation = pron ? (pron.startsWith('[') ? pron : `[${pron}]`) : undefined;
+    const rawGrade = xmlText(el, 'word_grade');
+    const gradeBadge = rawGrade && KO_GRADE_MAP[rawGrade] ? KO_GRADE_MAP[rawGrade] : undefined;
 
     const senses = Array.from(el.getElementsByTagName('sense'));
-    const zhList: string[] = [];
-    const koDefs: string[] = [];
+    const zhWords: string[] = [];
+    const detailNotes: string[] = [];
 
     for (const s of senses.slice(0, 3)) {
-      const trans = s.getElementsByTagName('translation')[0];
-      if (trans) {
-        const tw = xmlText(trans, 'trans_word');
-        const td = xmlText(trans, 'trans_dfn');
-        if (tw) zhList.push(tw);
-        else if (td) zhList.push(td);
+      const translations = Array.from(s.getElementsByTagName('translation'));
+      const zhTrans =
+        translations.find((t) => xmlText(t, 'trans_lang').includes('중국')) ?? translations[0];
+
+      if (zhTrans) {
+        const tw = xmlText(zhTrans, 'trans_word');
+        const td = xmlText(zhTrans, 'trans_dfn');
+        if (tw && !zhWords.includes(tw)) zhWords.push(tw);
+        else if (td && !zhWords.includes(td)) zhWords.push(td);
+        if (td && td !== tw && detailNotes.length < 3) detailNotes.push(td);
       }
-      const def = xmlText(s, 'definition');
-      if (def) koDefs.push(def);
+      const koDef = xmlText(s, 'definition');
+      if (koDef && detailNotes.length < 3) detailNotes.push(koDef);
     }
+
+    const hanjaMatch = origin?.match(/[\u4E00-\u9FFF]+/);
+    const hanja = hanjaMatch ? hanjaMatch[0] : undefined;
 
     const meta: KoMeta = {
       baseForm: word,
       actualPronunciation,
-      hanja: origin && /[\u4E00-\u9FFF]/.test(origin) ? origin : undefined,
+      hanja,
       pos,
     };
 
@@ -57,11 +107,13 @@ async function fetchKrDictKo(
       id: `ko-krdict-${word}-${idx}`,
       lang: 'ko',
       term: word,
-      meaning: zhList.join('；') || koDefs[0] || '',
-      secondaryMeanings: koDefs,
+      meaning: zhWords.join('；') || detailNotes[0] || '',
+      secondaryMeanings: detailNotes,
       audioUrls: [`https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(word)}&le=ko`],
       examples: [],
       sources: ['国立国语院'],
+      common: gradeBadge === '初级' || gradeBadge === '中级',
+      badges: gradeBadge ? [gradeBadge] : undefined,
       meta,
     };
   });
@@ -184,7 +236,6 @@ async function fetchWiktionaryKo(query: string, base: string): Promise<ParsedWik
   );
   const hanja = hanjaForm?.word && /[\u4E00-\u9FFF]/.test(hanjaForm.word) ? hanjaForm.word : undefined;
 
-  // Prefer Hangul phonetic transcription if present, else IPA
   const hangulPron = entry.pronunciations?.find(
     (p) => p.text && /[\uAC00-\uD7AF]/.test(p.text),
   );
@@ -219,21 +270,55 @@ export async function lookupKorean(
   const base = resolveDictApiBase(options.dictProxyBaseUrl);
   const statuses: SourceStatus[] = [];
 
-  // 1. If user configured National Institute of Korean Language (KrDict) API Key, try it first!
+  // 1. If user configured National Institute of Korean Language (KrDict) API Key, query KrDict in parallel with Youdao (for bilingual examples)
   const apiKey = options.krdictApiKey?.trim();
   if (apiKey) {
-    try {
-      const krResults = await fetchKrDictKo(query, apiKey, base);
-      statuses.push({ name: '国立国语院', ok: krResults.length > 0 });
-      if (krResults.length > 0) {
-        return { results: krResults, statuses };
+    const [krRes, ydRes] = await Promise.allSettled([
+      fetchKrDictKo(query, apiKey, base),
+      fetchYoudaoKo(query, base),
+    ]);
+
+    const youdao = ydRes.status === 'fulfilled' ? ydRes.value : null;
+
+    if (krRes.status === 'fulfilled' && krRes.value.length > 0) {
+      statuses.push({ name: '国立国语院', ok: true });
+      if (youdao && youdao.examples.length > 0) {
+        statuses.push({ name: '有道例句', ok: true });
       }
-    } catch (err) {
-      statuses.push({ name: '国立国语院', ok: false, error: String(err) });
+      const enriched = krRes.value.map((item, idx) => {
+        if (idx === 0 && youdao && youdao.examples.length > 0) {
+          return {
+            ...item,
+            examples: youdao.examples,
+            sources: [...item.sources, '有道例句'],
+          };
+        }
+        return item;
+      });
+      return { results: enriched, statuses };
     }
+
+    const krErr =
+      krRes.status === 'rejected'
+        ? (krRes.reason as Error)?.message || String(krRes.reason)
+        : '无收录词条';
+    statuses.push({ name: '国立国语院', ok: false, error: krErr });
+
+    // KrDict failed or had no entry: fall back seamlessly to Youdao + Wiktionary
+    let wiki: ParsedWiktionaryKo | null = null;
+    try {
+      wiki = await fetchWiktionaryKo(query, base);
+      statuses.push({ name: 'Wiktionary', ok: Boolean(wiki) });
+    } catch (e) {
+      statuses.push({ name: 'Wiktionary', ok: false, error: String(e) });
+    }
+    statuses.push({ name: '有道韩汉', ok: Boolean(youdao) });
+
+    if (!youdao && !wiki) return { results: [], statuses };
+    return { results: [buildFallbackKoResult(query, youdao, wiki)], statuses };
   }
 
-  // 2. Fallback: Parallel Youdao KO-ZH + Wiktionary KO (for Hanja & pronunciation!)
+  // 2. Default (no KrDict API Key): Parallel Youdao KO-ZH + Wiktionary KO
   const [youdaoRes, wikiRes] = await Promise.allSettled([
     fetchYoudaoKo(query, base),
     fetchWiktionaryKo(query, base),
@@ -259,6 +344,14 @@ export async function lookupKorean(
     return { results: [], statuses };
   }
 
+  return { results: [buildFallbackKoResult(query, youdao, wiki)], statuses };
+}
+
+function buildFallbackKoResult(
+  query: string,
+  youdao: ParsedYoudaoKo | null,
+  wiki: ParsedWiktionaryKo | null,
+): LookupResult {
   const sources: string[] = [];
   if (youdao) sources.push('有道韩汉');
   if (wiki) sources.push('Wiktionary');
@@ -271,7 +364,7 @@ export async function lookupKorean(
     pos: wiki?.pos || youdao?.pos,
   };
 
-  const result: LookupResult = {
+  return {
     id: `ko-${term}`,
     lang: 'ko',
     term,
@@ -285,6 +378,4 @@ export async function lookupKorean(
     sources,
     meta,
   };
-
-  return { results: [result], statuses };
 }
