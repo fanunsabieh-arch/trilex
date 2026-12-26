@@ -36,8 +36,8 @@ export function ClozeSentence({
       <div className="flex items-start justify-between gap-2.5">
         <p
           lang={cfg.htmlLang}
-          className={`${cfg.fontClass} flex-1 leading-relaxed tracking-normal text-[var(--text-primary)] ${
-            size === 'lg' ? 'text-[19px] sm:text-[21px]' : 'text-[15px]'
+          className={`${cfg.fontClass} flex-1 tracking-normal text-[var(--text-primary)] ${
+            size === 'lg' ? 'text-[21px] leading-[1.75] sm:text-[23px]' : 'text-[15px] leading-relaxed'
           }`}
         >
           {segments.map((seg, idx) => {

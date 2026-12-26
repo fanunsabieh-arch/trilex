@@ -448,7 +448,7 @@ export default function App() {
 
       {/* Scrollable Main Content Area */}
       <main className="scroll-touch flex-1 overflow-y-auto overscroll-y-contain">
-        <div className="mx-auto flex min-h-full max-w-2xl flex-col px-4 pt-3.5 pb-4">
+        <div className="mx-auto flex min-h-full max-w-2xl flex-col px-4 pt-3 pb-3">
           {/* Subtle iOS Safari "Add to Home Screen" banner */}
           {showIosBanner && (
             <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
@@ -526,12 +526,12 @@ export default function App() {
         </div>
       </main>
 
-      {/* Bottom iOS Native Tab Bar pinned cleanly inside fixed inset-0 */}
-      <nav
-        aria-label="主导航"
-        className="ios-glass z-40 shrink-0 border-t border-[var(--border-subtle)] pb-safe"
-      >
-        <div className="mx-auto grid h-[62px] max-w-2xl grid-cols-5 items-center px-2">
+      {/* Floating iOS Capsule Tab Bar — compact bottom clearance hugs the Home Indicator cleanly */}
+      <div className="z-40 shrink-0 px-3.5 pt-1 dock-bottom">
+        <nav
+          aria-label="主导航"
+          className="ios-glass mx-auto grid h-[58px] max-w-2xl grid-cols-5 items-center rounded-[24px] border border-[var(--border-strong)]/80 px-1.5 shadow-[0_10px_32px_rgba(0,0,0,0.32)]"
+        >
           <TabItem
             icon={Layers}
             label="复习"
@@ -548,7 +548,7 @@ export default function App() {
             onClick={() => setActiveTab('inbox')}
           />
 
-          {/* Center Thumb-Reachable Omni-Search / Quick Capture Trigger */}
+          {/* Center Monochrome High-Contrast Omni-Search / Quick Capture Trigger */}
           <div className="flex items-center justify-center">
             <button
               type="button"
@@ -558,10 +558,9 @@ export default function App() {
                 openQuickCapture();
               }}
               aria-label="查词与录入生词"
-              style={{ backgroundColor: LANG_CONFIG[activeLang].accentVar }}
-              className="flex h-11 w-14 items-center justify-center rounded-2xl text-white shadow-lg transition active:scale-90"
+              className="flex h-10 w-12 items-center justify-center rounded-2xl bg-[var(--text-primary)] text-[var(--bg-base)] shadow-md transition active:scale-90"
             >
-              <Plus className="h-6 w-6 stroke-[2.5]" />
+              <Plus className="h-5 w-5 stroke-[2.4]" />
             </button>
           </div>
 
@@ -577,8 +576,8 @@ export default function App() {
             active={activeTab === 'stats'}
             onClick={() => setActiveTab('stats')}
           />
-        </div>
-      </nav>
+        </nav>
+      </div>
 
       {/* Manual Capture / Full Edit Bottom Sheet */}
       {captureOpen && (

@@ -289,27 +289,27 @@ export function ReviewView({
           })}
         </div>
 
-        {/* Sub-toolbar: Cloze mode, Speech Speed, Undo */}
-        <div className="flex items-center justify-between gap-2 px-0.5 text-xs">
+        {/* Quiet utility strip: Cloze mode, Speech Speed, Undo */}
+        <div className="flex items-center justify-between gap-2 px-1 text-xs">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => onUpdateSettings({ reviewClozeFirst: !settings.reviewClozeFirst })}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition active:scale-95 ${
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95 ${
                 settings.reviewClozeFirst
-                  ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                  : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)]'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
               }`}
             >
-              <Sparkles className="h-3 w-3" />
+              <Sparkles className="h-3 w-3 opacity-80" />
               {settings.reviewClozeFirst ? '语境挖空优先' : '词条直测'}
             </button>
             <button
               type="button"
               onClick={cycleSpeechRate}
-              className="font-mono-tech inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] active:scale-95"
+              className="font-mono-tech inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] text-[var(--text-secondary)] active:scale-95 hover:bg-[var(--bg-elevated)]"
             >
-              <Gauge className="h-3 w-3" />
+              <Gauge className="h-3 w-3 opacity-75" />
               {settings.speechRate}x
             </button>
           </div>
@@ -319,7 +319,7 @@ export function ReviewView({
               <button
                 type="button"
                 onClick={handleUndo}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="h-3 w-3" />
                 撤销
@@ -334,10 +334,10 @@ export function ReviewView({
 
       {/* Main Card Area or Caught-Up State */}
       {currentCard ? (
-        <div className="flex flex-1 flex-col justify-between gap-3 pb-2">
+        <div className="flex flex-1 flex-col justify-between gap-3">
           <div
             key={currentCard.id}
-            className="animate-card-pop flex flex-1 flex-col rounded-[26px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-sm sm:p-5"
+            className="animate-card-pop flex flex-1 flex-col rounded-[28px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-5 shadow-sm"
           >
             {/* Card Header Telemetry */}
             <div className="flex items-center justify-between gap-2 pb-4">
@@ -386,11 +386,11 @@ export function ReviewView({
                 className="flex flex-1 cursor-pointer flex-col items-center justify-center py-6 text-center"
               >
                 {useClozeFront && primaryContext ? (
-                  <div className="w-full max-w-md space-y-5 text-left">
-                    <div className="text-center text-[11px] font-medium tracking-wider text-[var(--text-muted)] uppercase">
-                      语境挖空回忆 · {activeCfg.zhName}
+                  <div className="w-full max-w-md space-y-6 text-left">
+                    <div className="text-center text-[11px] font-medium tracking-[0.14em] text-[var(--text-muted)] uppercase">
+                      语境挖空 · {activeCfg.zhName}
                     </div>
-                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-4">
+                    <div className="px-1 py-2">
                       <ClozeSentence
                         sentence={primaryContext.sentence}
                         item={currentCard}
@@ -403,7 +403,7 @@ export function ReviewView({
 
                     {/* Optional non-spoiler hint pills */}
                     <div
-                      className="flex flex-wrap items-center justify-center gap-2"
+                      className="flex flex-wrap items-center justify-center gap-2.5 pt-1"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
@@ -411,7 +411,7 @@ export function ReviewView({
                         onClick={() =>
                           setHintCardId((id) => (id === currentCard.id ? null : currentCard.id))
                         }
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs text-[var(--text-secondary)] active:scale-95"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/80 px-3.5 text-xs text-[var(--text-secondary)] active:scale-95"
                       >
                         <Eye className="h-3.5 w-3.5" />
                         {showReadingHint
@@ -423,7 +423,7 @@ export function ReviewView({
                         lang={currentCard.lang}
                         rate={settings.speechRate}
                         size="sm"
-                        label="听发音提示"
+                        label="听发音"
                         onWarning={(m) => onNotify(m, 'warning')}
                       />
                     </div>
@@ -726,24 +726,28 @@ export function ReviewView({
           </div>
 
           {/* Thumb-Zone Bottom Action Dock */}
-          <div className="sticky bottom-0 z-20 pt-1">
+          <div className="sticky bottom-0 z-20 pt-0.5">
             {!revealed ? (
               <button
                 type="button"
                 onClick={handleReveal}
-                style={{ backgroundColor: activeCfg.accentVar }}
-                className="flex h-14 w-full items-center justify-center rounded-2xl text-base font-semibold text-white shadow-lg transition active:scale-[0.985]"
+                style={{
+                  backgroundColor: activeCfg.softVar,
+                  borderColor: activeCfg.borderVar,
+                  color: activeCfg.accentVar,
+                }}
+                className="flex h-[52px] w-full items-center justify-center rounded-2xl border text-[15px] font-semibold tracking-wide backdrop-blur-md transition active:scale-[0.985]"
               >
                 显示答案
               </button>
             ) : (
-              <div className="grid grid-cols-4 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-2 shadow-xl backdrop-blur-md">
+              <div className="grid grid-cols-4 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-1.5 shadow-xl backdrop-blur-md">
                 {ratingPreviews.map((rp) => (
                   <button
                     key={rp.rating}
                     type="button"
                     onClick={() => handleRate(rp.rating)}
-                    className={`flex min-h-[58px] flex-col items-center justify-center rounded-xl border px-1 py-2 transition active:scale-95 ${ratingColors[rp.rating]}`}
+                    className={`flex min-h-[54px] flex-col items-center justify-center rounded-xl border px-1 py-1.5 transition active:scale-95 ${ratingColors[rp.rating]}`}
                   >
                     <span className="text-[13px] font-bold leading-tight">{rp.label}</span>
                     <span className="font-mono-tech mt-0.5 text-[11px] opacity-85">

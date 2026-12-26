@@ -98,6 +98,13 @@ a,
   touch-action: manipulation;
 }
 
+/* Remove duplicate WebKit native search cancel button */
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 /* =========================================================================
    Strict East Asian Script Font Stacks (prevents CJK Han Unification clashes)
    Always pair with HTML lang="ja" / lang="ko" / lang="en" / lang="zh-CN"
@@ -145,6 +152,11 @@ a,
 }
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+/* Compact bottom clearance for floating iOS capsule dock: hugs the Home Indicator cleanly
+   without leaving a large empty 34px void on Face ID iPhones */
+.dock-bottom {
+  padding-bottom: max(calc(env(safe-area-inset-bottom, 0px) - 16px), 10px);
 }
 .scroll-touch {
   -webkit-overflow-scrolling: touch;
