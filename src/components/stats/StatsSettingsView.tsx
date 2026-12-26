@@ -1,0 +1,587 @@
+import {
+  CheckCircle2,
+  Database,
+  Download,
+  Moon,
+  RefreshCw,
+  Share,
+  Smartphone,
+  Sun,
+  Trash2,
+  Upload,
+  Volume2,
+  AlertTriangle,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  clearAllVocabData,
+  exportBackupPayload,
+  importBackupPayload,
+  resetDemoData,
+} from '../../db/database';
+import { isCardDue } from '../../services/fsrsService';
+import { getVoiceDiagnostics, speakText, type VoiceDiagnostic } from '../../services/ttsService';
+import type { AppSettings, Lang, ReviewLogEntry, VocabItem } from '../../types/vocab';
+import { getLocalDayKey, LANG_CONFIG, LANG_ORDER } from '../../utils/langUtils';
+import { LangBadge } from '../shared/LangBadge';
+
+interface StatsSettingsViewProps {
+  allItems: VocabItem[];
+  reviewLogs: ReviewLogEntry[];
+  nowTick: number;
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onNotify: (text: string, tone?: 'info' | 'success' | 'warning') => void;
+}
+
+const SPEECH_RATES = [0.7, 0.85, 0.95, 1.0, 1.15] as const;
+const RETENTION_OPTIONS = [
+  { value: 0.85, label: '85% 轻松' },
+  { value: 0.9, label: '90% 均衡' },
+  { value: 0.93, label: '93% 高强' },
+] as const;
+
+const VOICE_SAMPLES: Record<Lang, string> = {
+  ja: 'この店の雰囲気が好きです',
+  en: 'Subtle nuance matters in context',
+  ko: '이 카페는 분위기가 정말 좋아요',
+};
+
+export function StatsSettingsView({
+  allItems,
+  reviewLogs,
+  nowTick,
+  settings,
+  onUpdateSettings,
+  onNotify,
+}: StatsSettingsViewProps) {
+  const [voices, setVoices] = useState<VoiceDiagnostic[]>(() => getVoiceDiagnostics());
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
+  const [confirmAction, setConfirmAction] = useState<'reset' | 'clear' | null>(null);
+  const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVoices(getVoiceDiagnostics()), 600);
+    if (navigator.storage?.persisted) {
+      navigator.storage
+        .persisted()
+        .then((p) => setStoragePersisted(p))
+        .catch(() => {});
+    }
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const now = nowTick;
+
+  const perLangStats = useMemo(() => {
+    return LANG_ORDER.map((lang) => {
+      const items = allItems.filter((i) => i.lang === lang);
+      const active = items.filter((i) => i.status === 'active');
+      const due = active.filter((i) => isCardDue(i, now));
+      const inbox = items.filter((i) => i.status === 'inbox');
+      const archived = items.filter((i) => i.status === 'archived');
+      const mastered = active.filter((i) => i.fsrs.stability >= 14);
+      const linked = items.filter((i) => i.linkedIds.length > 0);
+      return {
+        lang,
+        total: items.length,
+        active: active.length,
+        due: due.length,
+        inbox: inbox.length,
+        archived: archived.length,
+        mastered: mastered.length,
+        linked: linked.length,
+      };
+    });
+  }, [allItems, now]);
+
+  // 14-day review activity heat strip
+  const heatmapDays = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const log of reviewLogs) {
+      counts.set(log.dayKey, (counts.get(log.dayKey) ?? 0) + 1);
+    }
+    const result: { dayKey: string; label: string; count: number }[] = [];
+    for (let i = 13; i >= 0; i--) {
+      const ts = now - i * 86_400_000;
+      const key = getLocalDayKey(ts);
+      const d = new Date(ts);
+      result.push({
+        dayKey: key,
+        label: `${d.getMonth() + 1}/${d.getDate()}`,
+        count: counts.get(key) ?? 0,
+      });
+    }
+    return result;
+  }, [reviewLogs, now]);
+
+  const todayCount = heatmapDays[heatmapDays.length - 1]?.count ?? 0;
+
+  const handleExportJson = async () => {
+    try {
+      const payload = await exportBackupPayload();
+      const json = JSON.stringify(payload, null, 2);
+      const filename = `trilex-backup-${getLocalDayKey()}.json`;
+      const blob = new Blob([json], { type: 'application/json' });
+      const file = new File([blob], filename, { type: 'application/json' });
+
+      // Prefer iOS native Share Sheet (save straight to iCloud Drive / Files / AirDrop)
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: 'TriLex 三语生词本备份',
+        });
+        onNotify('已唤起系统分享保存备份文件', 'success');
+        return;
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onNotify(`已导出 ${payload.vocab.length} 个词条备份`, 'success');
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+      onNotify('导出失败，请重试', 'warning');
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await importBackupPayload(parsed, importMode);
+      onNotify(
+        `成功${importMode === 'merge' ? '合并' : '覆盖'}导入 ${res.vocabCount} 个词条`,
+        'success',
+      );
+    } catch (err) {
+      onNotify(`导入失败：${(err as Error).message}`, 'warning');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleConfirmDanger = async () => {
+    if (confirmAction === 'reset') {
+      await resetDemoData();
+      onNotify('已重置为三语精选示例词库', 'success');
+    } else if (confirmAction === 'clear') {
+      await clearAllVocabData();
+      onNotify('已清空所有本地词库数据', 'info');
+    }
+    setConfirmAction(null);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Summary Header */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-zh text-lg font-bold text-[var(--text-primary)]">统计与设置</h1>
+          <p className="font-zh text-xs text-[var(--text-secondary)]">
+            本地 IndexedDB 离线存储 · FSRS-6 驱动
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+          }
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-primary)] active:scale-95"
+        >
+          {settings.theme === 'dark' ? (
+            <>
+              <Sun className="h-4 w-4 text-amber-400" />
+              浅色
+            </>
+          ) : (
+            <>
+              <Moon className="h-4 w-4 text-indigo-500" />
+              深色
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* 14-Day Activity Card */}
+      <div className="rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <div className="mb-3 flex items-baseline justify-between">
+          <div>
+            <span className="text-xs font-medium text-[var(--text-secondary)]">近 14 日复习节律</span>
+            <div className="mt-0.5 flex items-baseline gap-2">
+              <span className="font-mono-tech text-2xl font-bold text-[var(--text-primary)]">
+                {todayCount}
+              </span>
+              <span className="text-xs text-[var(--text-muted)]">
+                今日复习 · 累计 {reviewLogs.length} 次
+              </span>
+            </div>
+          </div>
+          <span className="font-mono-tech text-xs text-[var(--text-muted)]">
+            词库总计 {allItems.length}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-14 gap-1.5">
+          {heatmapDays.map((d) => {
+            const level =
+              d.count === 0 ? 0 : d.count < 5 ? 1 : d.count < 15 ? 2 : 3;
+            const bg =
+              level === 0
+                ? 'bg-[var(--bg-elevated)]'
+                : level === 1
+                  ? 'bg-emerald-500/30'
+                  : level === 2
+                    ? 'bg-emerald-500/60'
+                    : 'bg-emerald-400';
+            return (
+              <div key={d.dayKey} className="flex flex-col items-center gap-1">
+                <div
+                  title={`${d.label}: ${d.count} 次`}
+                  className={`h-7 w-full rounded-md transition ${bg}`}
+                />
+              </div>
+            );
+          })}
+        </div>
+        <div className="mt-1.5 flex justify-between text-[10px] text-[var(--text-muted)]">
+          <span>{heatmapDays[0]?.label}</span>
+          <span>今天</span>
+        </div>
+      </div>
+
+      {/* Per-Language Breakdown */}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        {perLangStats.map((st) => {
+          const cfg = LANG_CONFIG[st.lang];
+          return (
+            <div
+              key={st.lang}
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5"
+            >
+              <div className="flex items-center justify-between">
+                <LangBadge lang={st.lang} variant="native" size="sm" />
+                <span className="font-mono-tech text-xs font-semibold text-[var(--text-secondary)]">
+                  共 {st.total} 词
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-3 gap-1.5 text-center">
+                <div className="rounded-xl bg-[var(--bg-base)] py-2">
+                  <div
+                    style={{ color: st.due > 0 ? cfg.accentVar : 'var(--text-muted)' }}
+                    className="font-mono-tech text-base font-bold"
+                  >
+                    {st.due}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">待复习</div>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-base)] py-2">
+                  <div className="font-mono-tech text-base font-bold text-[var(--text-primary)]">
+                    {st.active}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">正式库</div>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-base)] py-2">
+                  <div className="font-mono-tech text-base font-bold text-[var(--text-secondary)]">
+                    {st.linked}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">已关联</div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Speech / TTS Settings & iOS Voice Diagnostics */}
+      <div className="space-y-3.5 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+            <Volume2 className="h-4 w-4 text-[var(--en-accent)]" />
+            语音朗读与三语语音包检测
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setVoices(getVoiceDiagnostics());
+              onNotify('已刷新系统语音包状态', 'info');
+            }}
+            className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            刷新
+          </button>
+        </div>
+
+        {/* Speed Selector */}
+        <div className="space-y-1.5">
+          <span className="text-xs text-[var(--text-secondary)]">默认朗读语速</span>
+          <div className="grid grid-cols-5 gap-1.5">
+            {SPEECH_RATES.map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => onUpdateSettings({ speechRate: r })}
+                className={`font-mono-tech h-9 rounded-xl border text-xs font-semibold transition ${
+                  Math.abs(settings.speechRate - r) < 0.02
+                    ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)]'
+                }`}
+              >
+                {r}x
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Auto-speak on Reveal Toggle */}
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3.5 py-2.5">
+          <div>
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              显示答案时自动朗读
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              点按「显示答案」瞬间触发朗读，完整兼容 iOS Safari 音频策略
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.autoSpeakOnReveal}
+            onChange={(e) => onUpdateSettings({ autoSpeakOnReveal: e.target.checked })}
+            className="h-5 w-5 accent-emerald-500"
+          />
+        </label>
+
+        {/* Per-Language Voice Diagnostics */}
+        <div className="space-y-1.5">
+          {voices.map((v) => (
+            <div
+              key={v.lang}
+              className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <LangBadge lang={v.lang} size="xs" />
+                  <span className="font-mono-tech text-xs text-[var(--text-secondary)]">
+                    {v.bcp47}
+                  </span>
+                  {v.available ? (
+                    <span className="inline-flex items-center gap-0.5 text-[11px] text-emerald-400">
+                      <CheckCircle2 className="h-3 w-3" />
+                      可用
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-0.5 text-[11px] text-amber-400">
+                      <AlertTriangle className="h-3 w-3" />
+                      未检测到
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                  {v.selectedVoiceName ?? '将尝试系统默认语音回退'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  speakText(VOICE_SAMPLES[v.lang], v.lang, settings.speechRate, {
+                    onError: (m) => onNotify(m, 'warning'),
+                  })
+                }
+                className="h-8 shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs font-medium text-[var(--text-primary)] active:scale-95"
+              >
+                试听
+              </button>
+            </div>
+          ))}
+          <p className="px-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+            iOS 提示：如某语种声音生硬或无声，请前往 iPhone「设置 → 辅助功能 → 朗读内容 → 声音」下载日语 (Kyoko/O-ren)、英语 (Samantha) 与韩语 (Yuna) 增强版语音包。
+          </p>
+        </div>
+      </div>
+
+      {/* FSRS & Capture Preferences */}
+      <div className="space-y-3 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <span className="text-sm font-semibold text-[var(--text-primary)]">复习算法与录入偏好</span>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[var(--text-secondary)]">FSRS 目标记忆留存率</span>
+            <span className="font-mono-tech text-[var(--text-muted)]">
+              {Math.round(settings.desiredRetention * 100)}%
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {RETENTION_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => onUpdateSettings({ desiredRetention: opt.value })}
+                className={`h-9 rounded-xl border text-xs font-medium transition ${
+                  Math.abs(settings.desiredRetention - opt.value) < 0.01
+                    ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3.5 py-2.5">
+          <span className="text-xs font-medium text-[var(--text-primary)]">快速录入默认去向</span>
+          <div className="flex gap-1">
+            {(
+              [
+                { id: 'inbox', label: '收件箱' },
+                { id: 'active', label: '正式库' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onUpdateSettings({ defaultCaptureStatus: opt.id })}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
+                  settings.defaultCaptureStatus === opt.id
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* iOS Home Screen PWA Guide */}
+      <div className="space-y-2 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+          <Smartphone className="h-4 w-4 text-[var(--ko-accent)]" />
+          iPhone 最佳体验：添加到主屏幕
+        </div>
+        <p className="font-zh text-xs leading-relaxed text-[var(--text-secondary)]">
+          在 iOS Safari 中点击底部 <Share className="mx-0.5 inline h-3.5 w-3.5 align-text-bottom" />
+          <strong>分享</strong> 按钮，选择「<strong>添加到主屏幕</strong>」即可获得全屏原生 App 体验、离线可用，并避免 Safari 7 天未访问自动清理本地缓存。
+        </p>
+      </div>
+
+      {/* Local-First Data Backup & Restore */}
+      <div className="space-y-3 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+            <Database className="h-4 w-4 text-[var(--ja-accent)]" />
+            本地数据与离线备份
+          </div>
+          <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+            {storagePersisted === true ? '持久化已保护' : 'IndexedDB 本地存储'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] active:scale-95"
+          >
+            <Download className="h-4 w-4" />
+            导出 JSON 备份
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] text-xs font-semibold text-[var(--text-primary)] active:scale-95"
+          >
+            <Upload className="h-4 w-4" />
+            导入恢复
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleImportFile}
+            className="hidden"
+          />
+        </div>
+
+        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+          <span>导入模式：</span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setImportMode('merge')}
+              className={importMode === 'merge' ? 'font-semibold text-[var(--text-primary)]' : ''}
+            >
+              合并（保留现有）
+            </button>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => setImportMode('replace')}
+              className={importMode === 'replace' ? 'font-semibold text-rose-400' : ''}
+            >
+              覆盖全部
+            </button>
+          </div>
+        </div>
+
+        {/* Reset / Clear Actions */}
+        <div className="border-t border-[var(--border-subtle)] pt-3">
+          {confirmAction ? (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs">
+              <span className="text-rose-300">
+                {confirmAction === 'reset'
+                  ? '确定恢复为 15 个示例词条？（现有数据将被替换）'
+                  : '确定清空所有词条与复习记录？此操作不可撤回'}
+              </span>
+              <div className="flex shrink-0 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="rounded-lg px-2 py-1 text-[var(--text-secondary)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDanger}
+                  className="rounded-lg bg-rose-500 px-2.5 py-1 font-semibold text-white"
+                >
+                  确认
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => setConfirmAction('reset')}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                恢复示例词库
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmAction('clear')}
+                className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-rose-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                清空全部数据
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

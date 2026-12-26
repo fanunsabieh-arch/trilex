@@ -1,0 +1,211 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* =========================================================================
+   TriLex Design System — High-contrast, low-noise, iOS-first CJK precision
+   ========================================================================= */
+
+:root {
+  --bg-base: #F6F7F9;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #EFEFF3;
+  --bg-subtle: #E7E8EE;
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text-primary: #111318;
+  --text-secondary: #4E5566;
+  --text-muted: #7B8396;
+  --surface-glass: rgba(255, 255, 255, 0.84);
+
+  /* Per-language restrained semantic accents */
+  --ja-accent: #DC4B66;
+  --ja-soft: rgba(220, 75, 102, 0.11);
+  --ja-border: rgba(220, 75, 102, 0.28);
+
+  --en-accent: #2F74E6;
+  --en-soft: rgba(47, 116, 230, 0.11);
+  --en-border: rgba(47, 116, 230, 0.28);
+
+  --ko-accent: #149E71;
+  --ko-soft: rgba(20, 158, 113, 0.11);
+  --ko-border: rgba(20, 158, 113, 0.28);
+
+  color-scheme: light;
+}
+
+html.dark {
+  --bg-base: #0A0B0E;
+  --bg-surface: #12141A;
+  --bg-elevated: #191C24;
+  --bg-subtle: #212530;
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-primary: #F2F4F8;
+  --text-secondary: #9EA6B8;
+  --text-muted: #687082;
+  --surface-glass: rgba(14, 16, 21, 0.84);
+
+  --ja-accent: #F46C84;
+  --ja-soft: rgba(244, 108, 132, 0.13);
+  --ja-border: rgba(244, 108, 132, 0.30);
+
+  --en-accent: #63A0FF;
+  --en-soft: rgba(99, 160, 255, 0.13);
+  --en-border: rgba(99, 160, 255, 0.30);
+
+  --ko-accent: #36D39A;
+  --ko-soft: rgba(54, 211, 154, 0.13);
+  --ko-border: rgba(54, 211, 154, 0.30);
+
+  color-scheme: dark;
+}
+
+/* Base reset tuned for iOS Safari / Standalone PWA */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  min-height: 100dvh;
+}
+
+#root {
+  min-height: 100dvh;
+}
+
+/* Prevent iOS Safari zoom on input focus while maintaining compact feel on desktop */
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+/* =========================================================================
+   Strict East Asian Script Font Stacks (prevents CJK Han Unification clashes)
+   Always pair with HTML lang="ja" / lang="ko" / lang="en" / lang="zh-CN"
+   ========================================================================= */
+
+.font-ja {
+  font-family: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'YuGothic', 'Noto Sans JP', 'Meiryo', -apple-system, sans-serif;
+  font-feature-settings: "palt" 1;
+}
+
+.font-ko {
+  font-family: 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', 'NanumGothic', -apple-system, sans-serif;
+  word-break: keep-all;
+}
+
+.font-en {
+  font-family: -apple-system, 'SF Pro Text', 'SF Pro Display', 'Inter', 'Helvetica Neue', system-ui, sans-serif;
+}
+
+.font-zh {
+  font-family: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, sans-serif;
+}
+
+.font-hanja {
+  font-family: 'AppleMyungjo', 'Hiragino Mincho ProN', 'Noto Serif KR', 'Noto Serif JP', 'Songti SC', Georgia, serif;
+}
+
+.font-mono-tech {
+  font-family: 'SF Mono', ui-monospace, 'Menlo', 'JetBrains Mono', 'Cascadia Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* iOS Safe Area Helpers */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pb-tabbar {
+  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Subtle glass header & dock */
+.ios-glass {
+  background-color: var(--surface-glass);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
+
+/* Custom animations */
+@keyframes sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes card-pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-fade-in {
+  animation: fade-in 0.18s ease-out forwards;
+}
+
+.animate-card-pop {
+  animation: card-pop 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Clean scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

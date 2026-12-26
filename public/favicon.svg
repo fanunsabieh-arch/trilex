@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141720" />
+      <stop offset="100%" stop-color="#090A0D" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="4" />
+  <!-- Three restrained language bars: JA Coral, EN Cobalt, KO Jade -->
+  <rect x="116" y="138" width="280" height="46" rx="23" fill="#F26B82" />
+  <rect x="116" y="233" width="224" height="46" rx="23" fill="#5A9BFF" />
+  <rect x="116" y="328" width="168" height="46" rx="23" fill="#32D29A" />
+  <circle cx="373" cy="351" r="23" fill="#E6E9F0" fill-opacity="0.92" />
+</svg>

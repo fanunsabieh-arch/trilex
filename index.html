@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <title>TriLex · 日英韩三语生词本</title>
+    <meta
+      name="description"
+      content="本地优先的日/英/韩三语生词积累与 FSRS 间隔重复复习应用"
+    />
+
+    <!-- iOS Web App / PWA integration -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="TriLex" />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="theme-color" content="#0A0B0E" id="meta-theme-color" />
+
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('trilex-theme');
+          var theme = saved === 'light' ? 'light' : 'dark';
+          var html = document.documentElement;
+          html.classList.remove('dark', 'light');
+          html.classList.add(theme);
+          var meta = document.getElementById('meta-theme-color');
+          if (meta) {
+            meta.setAttribute('content', theme === 'dark' ? '#0A0B0E' : '#F6F7F9');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
