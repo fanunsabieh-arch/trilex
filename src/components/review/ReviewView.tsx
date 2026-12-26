@@ -236,7 +236,7 @@ export function ReviewView({
   const retrievability = currentCard ? getRetrievability(currentCard, nowTick) : null;
 
   return (
-    <div className="flex min-h-[calc(100dvh-5.5rem)] flex-col gap-3.5">
+    <div className="flex flex-1 flex-col gap-3.5">
       {/* Strict Single-Language Segmented Control */}
       <div className="space-y-2">
         <div
@@ -726,7 +726,7 @@ export function ReviewView({
           </div>
 
           {/* Thumb-Zone Bottom Action Dock */}
-          <div className="sticky bottom-[calc(4.9rem+env(safe-area-inset-bottom,0px))] z-20">
+          <div className="sticky bottom-0 z-20 pt-1">
             {!revealed ? (
               <button
                 type="button"

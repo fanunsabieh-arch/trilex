@@ -190,12 +190,12 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-[100dvh] bg-[var(--bg-base)] text-[var(--text-primary)]">
+    <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
       {/* Global Toast */}
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
-      {/* Minimalist Sticky iOS Glass Header */}
-      <header className="ios-glass sticky top-0 z-30 border-b border-[var(--border-subtle)] pt-safe">
+      {/* Minimalist Fixed iOS Glass Header (pushed clear of iOS status-bar progressive blur) */}
+      <header className="ios-glass z-30 shrink-0 border-b border-[var(--border-subtle)] pt-safe">
         <div className="mx-auto flex h-12 max-w-2xl items-center justify-between px-4">
           <div className="flex items-center gap-2.5">
             {/* Brand Tri-Bar Mark */}
@@ -234,88 +234,90 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Container */}
-      <main className="mx-auto max-w-2xl px-4 pt-3.5 pb-tabbar">
-        {/* Subtle iOS Safari "Add to Home Screen" banner */}
-        {showIosBanner && (
-          <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
-            <p className="font-zh leading-snug text-[var(--text-secondary)]">
-              点击底部 <Share className="mx-0.5 inline h-3.5 w-3.5 align-text-bottom text-[var(--en-accent)]" />
-              「添加到主屏幕」，全屏离线使用并永久保存词库
-            </p>
-            <button
-              type="button"
-              onClick={() => handleUpdateSettings({ dismissedIosPwaTip: true })}
-              aria-label="关闭提示"
-              className="shrink-0 rounded-full p-1 text-[var(--text-muted)]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
+      {/* Scrollable Main Content Area */}
+      <main className="scroll-touch flex-1 overflow-y-auto overscroll-y-contain">
+        <div className="mx-auto flex min-h-full max-w-2xl flex-col px-4 pt-3.5 pb-4">
+          {/* Subtle iOS Safari "Add to Home Screen" banner */}
+          {showIosBanner && (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
+              <p className="font-zh leading-snug text-[var(--text-secondary)]">
+                点击底部 <Share className="mx-0.5 inline h-3.5 w-3.5 align-text-bottom text-[var(--en-accent)]" />
+                「添加到主屏幕」，全屏离线使用并永久保存词库
+              </p>
+              <button
+                type="button"
+                onClick={() => handleUpdateSettings({ dismissedIosPwaTip: true })}
+                aria-label="关闭提示"
+                className="shrink-0 rounded-full p-1 text-[var(--text-muted)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
 
-        {!ready ? (
-          <div className="flex h-64 items-center justify-center text-xs text-[var(--text-muted)]">
-            正在加载本地词库...
-          </div>
-        ) : (
-          <>
-            {activeTab === 'review' && (
-              <ReviewView
-                activeLang={activeLang}
-                onChangeLang={setActiveLang}
-                allItems={allItems}
-                todayReviewedByLang={todayReviewedByLang}
-                nowTick={nowTick}
-                onBumpNowTick={bumpNowTick}
-                settings={settings}
-                onUpdateSettings={handleUpdateSettings}
-                onEditItem={openEdit}
-                onOpenDetail={openDetail}
-                onQuickCapture={openQuickCapture}
-                onNotify={notify}
-              />
-            )}
+          {!ready ? (
+            <div className="flex h-64 items-center justify-center text-xs text-[var(--text-muted)]">
+              正在加载本地词库...
+            </div>
+          ) : (
+            <>
+              {activeTab === 'review' && (
+                <ReviewView
+                  activeLang={activeLang}
+                  onChangeLang={setActiveLang}
+                  allItems={allItems}
+                  todayReviewedByLang={todayReviewedByLang}
+                  nowTick={nowTick}
+                  onBumpNowTick={bumpNowTick}
+                  settings={settings}
+                  onUpdateSettings={handleUpdateSettings}
+                  onEditItem={openEdit}
+                  onOpenDetail={openDetail}
+                  onQuickCapture={openQuickCapture}
+                  onNotify={notify}
+                />
+              )}
 
-            {activeTab === 'inbox' && (
-              <InboxView
-                allItems={allItems}
-                speechRate={settings.speechRate}
-                onEditItem={openEdit}
-                onOpenDetail={openDetail}
-                onQuickCapture={openQuickCapture}
-                onNotify={notify}
-              />
-            )}
+              {activeTab === 'inbox' && (
+                <InboxView
+                  allItems={allItems}
+                  speechRate={settings.speechRate}
+                  onEditItem={openEdit}
+                  onOpenDetail={openDetail}
+                  onQuickCapture={openQuickCapture}
+                  onNotify={notify}
+                />
+              )}
 
-            {activeTab === 'library' && (
-              <LibraryView
-                allItems={allItems}
-                nowTick={nowTick}
-                speechRate={settings.speechRate}
-                onOpenDetail={openDetail}
-                onNotify={notify}
-              />
-            )}
+              {activeTab === 'library' && (
+                <LibraryView
+                  allItems={allItems}
+                  nowTick={nowTick}
+                  speechRate={settings.speechRate}
+                  onOpenDetail={openDetail}
+                  onNotify={notify}
+                />
+              )}
 
-            {activeTab === 'stats' && (
-              <StatsSettingsView
-                allItems={allItems}
-                reviewLogs={reviewLogs}
-                nowTick={nowTick}
-                settings={settings}
-                onUpdateSettings={handleUpdateSettings}
-                onNotify={notify}
-              />
-            )}
-          </>
-        )}
+              {activeTab === 'stats' && (
+                <StatsSettingsView
+                  allItems={allItems}
+                  reviewLogs={reviewLogs}
+                  nowTick={nowTick}
+                  settings={settings}
+                  onUpdateSettings={handleUpdateSettings}
+                  onNotify={notify}
+                />
+              )}
+            </>
+          )}
+        </div>
       </main>
 
-      {/* Bottom iOS Native Tab Bar with Thumb-Reachable Quick Capture */}
+      {/* Bottom iOS Native Tab Bar pinned cleanly inside fixed inset-0 */}
       <nav
         aria-label="主导航"
-        className="ios-glass fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border-subtle)] pb-safe"
+        className="ios-glass z-40 shrink-0 border-t border-[var(--border-subtle)] pb-safe"
       >
         <div className="mx-auto grid h-[62px] max-w-2xl grid-cols-5 items-center px-2">
           <TabItem

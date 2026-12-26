@@ -63,6 +63,13 @@ html.dark {
 
 /* Base reset tuned for iOS Safari / Standalone PWA */
 html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+html,
 body {
   margin: 0;
   padding: 0;
@@ -74,11 +81,6 @@ body {
   text-rendering: optimizeLegibility;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: none;
-  min-height: 100dvh;
-}
-
-#root {
-  min-height: 100dvh;
 }
 
 /* Prevent iOS Safari zoom on input focus while maintaining compact feel on desktop */
@@ -128,15 +130,24 @@ a,
   font-variant-numeric: tabular-nums;
 }
 
-/* iOS Safe Area Helpers */
-.pt-safe {
+/* iOS Safe Area Helpers
+   On mobile & standalone PWA, add +0.875rem below safe-area-inset-top to push the header
+   completely clear of iOS status-bar progressive blur (while keeping 0 extra gap on desktop). */
+.pt-safe,
+.safe-top {
   padding-top: env(safe-area-inset-top, 0px);
+}
+@media (max-width: 767px), (display-mode: standalone) {
+  .pt-safe,
+  .safe-top {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 0.875rem);
+  }
 }
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
-.pb-tabbar {
-  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+.scroll-touch {
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Subtle glass header & dock */
