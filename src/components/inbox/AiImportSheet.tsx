@@ -204,7 +204,7 @@ export function AiImportSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/65 pt-safe backdrop-blur-xs sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -212,7 +212,7 @@ export function AiImportSheet({
         aria-modal="true"
         aria-label="文档与字幕 AI 提取生词"
         onClick={(e) => e.stopPropagation()}
-        className="animate-sheet-up flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-[26px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-3xl"
+        className="animate-sheet-up flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-[26px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-3xl"
       >
         <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
           <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />

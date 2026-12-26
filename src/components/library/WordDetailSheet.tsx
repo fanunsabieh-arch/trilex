@@ -163,7 +163,8 @@ export function WordDetailSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-x-0 bottom-0 z-[55] flex items-end justify-center bg-black/65 backdrop-blur-xs transition-[top] duration-250 ease-out sm:items-center sm:p-4"
+      style={{ top: 'var(--omni-header-height, 64px)' }}
       onClick={onClose}
     >
       <div
@@ -171,26 +172,20 @@ export function WordDetailSheet({
         aria-modal="true"
         aria-label={`${item.term} 词条详情`}
         onClick={(e) => e.stopPropagation()}
-        className="animate-sheet-up flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-[26px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-3xl"
+        className="animate-sheet-up flex h-full max-h-full w-full max-w-2xl flex-col overflow-hidden bg-[var(--bg-surface)] shadow-2xl sm:h-auto sm:max-h-[86dvh] sm:max-w-lg sm:rounded-3xl sm:border sm:border-[var(--border-strong)]"
       >
-        {/* Grab handle */}
-        <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
-          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-        </div>
-
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5">
+        {/* Crisp Sub-Navigation Bar with clear Exit / Back button */}
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
           <div className="flex items-center gap-2">
-            {canGoBack && (
-              <button
-                type="button"
-                onClick={onGoBack}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] active:scale-95"
-                aria-label="返回上一词条"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={canGoBack ? onGoBack : onClose}
+              aria-label={canGoBack ? '返回上一词条' : '退出词条详情'}
+              className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] active:scale-95"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {canGoBack ? '上一词' : '返回'}
+            </button>
             <LangBadge lang={item.lang} variant="native" size="sm" />
           </div>
 
@@ -206,8 +201,8 @@ export function WordDetailSheet({
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭详情"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] active:scale-95"
+              aria-label="退出详情"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -215,7 +210,7 @@ export function WordDetailSheet({
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 pb-safe">
+        <div className="scroll-touch flex-1 space-y-4 overflow-y-auto px-4 py-4 pb-safe">
           {/* Hero Term & TTS */}
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-2">

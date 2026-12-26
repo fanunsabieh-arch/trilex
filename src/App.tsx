@@ -285,6 +285,19 @@ export default function App() {
     [settings.dismissedIosPwaTip],
   );
 
+  const isDetailOpen = Boolean(currentDetailItem);
+  const hideSearchBar = isDetailOpen && !searchOpen;
+
+  const goHome = useCallback(() => {
+    setDetailStack([]);
+    setSearchOpen(false);
+    setCaptureOpen(false);
+    setEditingItem(null);
+    setCapturePrefill(null);
+    searchInputRef.current?.blur();
+    setActiveTab('review');
+  }, []);
+
   const searchLangCfg = LANG_CONFIG[searchLang];
 
   return (
@@ -297,26 +310,29 @@ export default function App() {
         ref={headerRef}
         className="ios-glass z-[60] shrink-0 border-b border-[var(--border-subtle)] pt-safe"
       >
-        <div className="mx-auto max-w-2xl px-4 pt-1 pb-2.5">
+        <div
+          className={`mx-auto max-w-2xl px-4 pt-1 transition-[padding] duration-250 ease-out ${
+            hideSearchBar ? 'pb-2' : 'pb-2.5'
+          }`}
+        >
           {/* Row 1: Brand Title + Theme Switch (smoothly collapses like iOS Notes/Search when search opens) */}
           <div
             aria-hidden={searchOpen}
             className={`grid transition-[grid-template-rows,opacity,margin] duration-250 ease-out ${
               searchOpen
                 ? 'pointer-events-none mb-0 grid-rows-[0fr] opacity-0'
-                : 'mb-2.5 grid-rows-[1fr] opacity-100'
+                : hideSearchBar
+                  ? 'mb-0 grid-rows-[1fr] opacity-100'
+                  : 'mb-2.5 grid-rows-[1fr] opacity-100'
             }`}
           >
             <div className="overflow-hidden">
               <div className="flex h-8 items-center justify-between">
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchOpen(false);
-                    setActiveTab('review');
-                  }}
-                  aria-label="TriLex 首页"
-                  className="flex items-center gap-2.5 active:scale-[0.98]"
+                  onClick={goHome}
+                  aria-label="返回 TriLex 首页"
+                  className="flex items-center gap-2.5 active:scale-[0.97]"
                 >
                   <div className="flex flex-col gap-[3px]" aria-hidden="true">
                     <span className="h-[3px] w-4 rounded-full bg-[var(--ja-accent)]" />
@@ -349,87 +365,98 @@ export default function App() {
             </div>
           </div>
 
-          {/* Row 2: Full-Width Apple-Style Omni-Search Bar */}
-          <div className="flex items-center gap-2">
-            <div className="relative flex min-w-0 flex-1 items-center">
-              <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--text-muted)]" />
-              <input
-                ref={searchInputRef}
-                type="search"
-                enterKeyHint="search"
-                lang={searchLangCfg.htmlLang}
-                value={searchQuery}
-                onFocus={() => setSearchOpen(true)}
-                onChange={(e) => handleSearchQueryChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    setSearchOpen(true);
-                    setSearchSubmitCounter((c) => c + 1);
-                  }
-                }}
-                placeholder="查日/英/韩词典或搜词库..."
-                autoComplete="off"
-                autoCorrect="off"
-                spellCheck={false}
-                className={`${searchLangCfg.fontClass} h-10 w-full rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-16 pl-10 text-sm text-[var(--text-primary)] placeholder:font-zh placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--border-strong)] focus:outline-none`}
-              />
+          {/* Row 2: Full-Width Apple-Style Omni-Search Bar (smoothly collapses when viewing word details) */}
+          <div
+            aria-hidden={hideSearchBar}
+            className={`grid transition-[grid-template-rows,opacity] duration-250 ease-out ${
+              hideSearchBar
+                ? 'pointer-events-none grid-rows-[0fr] opacity-0'
+                : 'grid-rows-[1fr] opacity-100'
+            }`}
+          >
+            <div className="overflow-hidden">
+              <div className="flex items-center gap-2">
+                <div className="relative flex min-w-0 flex-1 items-center">
+                  <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--text-muted)]" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    enterKeyHint="search"
+                    lang={searchLangCfg.htmlLang}
+                    value={searchQuery}
+                    onFocus={() => setSearchOpen(true)}
+                    onChange={(e) => handleSearchQueryChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        setSearchOpen(true);
+                        setSearchSubmitCounter((c) => c + 1);
+                      }
+                    }}
+                    placeholder="查日/英/韩词典或搜词库..."
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className={`${searchLangCfg.fontClass} h-10 w-full rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-16 pl-10 text-sm text-[var(--text-primary)] placeholder:font-zh placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--border-strong)] focus:outline-none`}
+                  />
 
-              <div className="absolute right-2 flex items-center gap-1.5">
-                {searchQuery ? (
+                  <div className="absolute right-2 flex items-center gap-1.5">
+                    {searchQuery ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setSearchManualLock(false);
+                          setSearchAutoLang(null);
+                          searchInputRef.current?.focus();
+                        }}
+                        aria-label="清空查词输入"
+                        className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    ) : (
+                      <kbd className="font-mono-tech hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block">
+                        ⌘K
+                      </kbd>
+                    )}
+
+                    {/* Current detected/selected lang pill */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Lang = searchLang === 'ja' ? 'en' : searchLang === 'en' ? 'ko' : 'ja';
+                        handleSearchManualLang(next);
+                        setSearchOpen(true);
+                      }}
+                      title="点击切换查词主语种"
+                      style={{
+                        color: searchLangCfg.accentVar,
+                        backgroundColor: searchLangCfg.softVar,
+                        borderColor: searchLangCfg.borderVar,
+                      }}
+                      className="flex h-6 min-w-6 items-center justify-center rounded-lg border px-1.5 text-[11px] font-bold leading-none active:scale-95"
+                    >
+                      {searchLangCfg.shortLabel}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Smooth Cancel button on the right when Omni-Search is open */}
+                {searchOpen && (
                   <button
                     type="button"
                     onClick={() => {
-                      setSearchQuery('');
-                      setSearchManualLock(false);
-                      setSearchAutoLang(null);
-                      searchInputRef.current?.focus();
+                      setSearchOpen(false);
+                      searchInputRef.current?.blur();
                     }}
-                    aria-label="清空查词输入"
-                    className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+                    className="animate-fade-in shrink-0 whitespace-nowrap rounded-xl px-2 py-2 text-[14px] font-medium text-[var(--text-primary)] active:opacity-60"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    取消
                   </button>
-                ) : (
-                  <kbd className="font-mono-tech hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block">
-                    ⌘K
-                  </kbd>
                 )}
-
-                {/* Current detected/selected lang pill */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next: Lang = searchLang === 'ja' ? 'en' : searchLang === 'en' ? 'ko' : 'ja';
-                    handleSearchManualLang(next);
-                    setSearchOpen(true);
-                  }}
-                  title="点击切换查词主语种"
-                  style={{
-                    color: searchLangCfg.accentVar,
-                    backgroundColor: searchLangCfg.softVar,
-                    borderColor: searchLangCfg.borderVar,
-                  }}
-                  className="flex h-6 min-w-6 items-center justify-center rounded-lg border px-1.5 text-[11px] font-bold leading-none active:scale-95"
-                >
-                  {searchLangCfg.shortLabel}
-                </button>
               </div>
             </div>
-
-            {/* Smooth Cancel button on the right when Omni-Search is open */}
-            {searchOpen && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchOpen(false);
-                  searchInputRef.current?.blur();
-                }}
-                className="animate-fade-in shrink-0 whitespace-nowrap rounded-xl px-2 py-2 text-[14px] font-medium text-[var(--text-primary)] active:opacity-60"
-              >
-                取消
-              </button>
-            )}
           </div>
         </div>
       </header>
