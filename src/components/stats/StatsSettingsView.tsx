@@ -1,16 +1,21 @@
 import {
+  AlertTriangle,
   CheckCircle2,
   Database,
   Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
   Moon,
   RefreshCw,
   Share,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
   Volume2,
-  AlertTriangle,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -59,6 +64,7 @@ export function StatsSettingsView({
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [confirmAction, setConfirmAction] = useState<'reset' | 'clear' | null>(null);
   const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
+  const [showKeys, setShowKeys] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -460,6 +466,131 @@ export function StatsSettingsView({
               </button>
             ))}
           </div>
+        </div>
+      </div>
+
+      {/* Online Dictionary & BYOK AI Settings */}
+      <div
+        id="dict-ai-settings"
+        className="space-y-3.5 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+            <Sparkles className="h-4 w-4 text-violet-400" />
+            在线查词与 AI 深度解析（可选 BYOK）
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowKeys((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
+          >
+            {showKeys ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+            {showKeys ? '隐藏密钥' : '显示密钥'}
+          </button>
+        </div>
+
+        {/* KrDict Korean API Key */}
+        <div className="space-y-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+              <KeyRound className="h-3.5 w-3.5 text-[var(--ko-accent)]" />
+              韩语·国立国语院 API Key（可选）
+            </label>
+            <a
+              href="https://krdict.korean.go.kr/chn/openApi/openApiInfo"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-[11px] text-[var(--ko-accent)] hover:underline"
+            >
+              免费申请指南
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+          <input
+            type={showKeys ? 'text' : 'password'}
+            value={settings.krdictApiKey ?? ''}
+            onChange={(e) => onUpdateSettings({ krdictApiKey: e.target.value })}
+            placeholder="留空时自动降级为 有道韩汉 + Wiktionary"
+            autoComplete="off"
+            className="font-mono-tech w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--ko-border)] focus:outline-none"
+          />
+          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+            填写后查韩语优先拉取韩国国立国语院官方中韩辞典（含标准发音、汉字词与原形）；仅保存在本机 IndexedDB。
+          </p>
+        </div>
+
+        {/* OpenAI Compatible BYOK Settings */}
+        <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+          <div className="text-xs font-semibold text-[var(--text-primary)]">
+            AI 深度查词接口（OpenAI 兼容格式）
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[11px] text-[var(--text-secondary)]">API Base URL</label>
+            <input
+              type="url"
+              value={settings.aiBaseUrl ?? 'https://api.openai.com/v1'}
+              onChange={(e) => onUpdateSettings({ aiBaseUrl: e.target.value })}
+              placeholder="https://api.openai.com/v1"
+              className="font-mono-tech w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[11px] text-[var(--text-secondary)]">API Key</label>
+            <input
+              type={showKeys ? 'text' : 'password'}
+              value={settings.aiApiKey ?? ''}
+              onChange={(e) => onUpdateSettings({ aiApiKey: e.target.value })}
+              placeholder="sk-...（支持 OpenAI / DeepSeek / OpenRouter 等）"
+              autoComplete="off"
+              className="font-mono-tech w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[11px] text-[var(--text-secondary)]">模型名称 (Model)</label>
+            <input
+              type="text"
+              value={settings.aiModel ?? 'gpt-4o-mini'}
+              onChange={(e) => onUpdateSettings({ aiModel: e.target.value })}
+              placeholder="gpt-4o-mini"
+              className="font-mono-tech w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {['gpt-4o-mini', 'deepseek-chat', 'gemini-2.5-flash'].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onUpdateSettings({ aiModel: m })}
+                  className={`font-mono-tech rounded-lg border px-2 py-0.5 text-[11px] ${
+                    settings.aiModel === m
+                      ? 'border-violet-400/50 bg-violet-500/15 text-violet-300'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="text-[11px] text-[var(--text-muted)]">
+            密钥仅保存在本设备浏览器本地存储中，用于解析整句、动词活用变形、日语声调与语感辨析。
+          </p>
+        </div>
+
+        {/* Optional Custom Dictionary Proxy Override */}
+        <div className="space-y-1">
+          <label className="text-[11px] text-[var(--text-secondary)]">
+            自定义词典代理地址（可选，留空自动适配本地 Vite 代理 / 云端边缘代理）
+          </label>
+          <input
+            type="url"
+            value={settings.dictProxyBaseUrl ?? ''}
+            onChange={(e) => onUpdateSettings({ dictProxyBaseUrl: e.target.value })}
+            placeholder="留空使用默认代理"
+            className="font-mono-tech w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none"
+          />
         </div>
       </div>
 

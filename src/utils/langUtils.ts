@@ -102,9 +102,9 @@ export const PITCH_PRESETS = ['⓪', '①', '②', '③', '④', '⑤'] as const
 
 /**
  * Auto-detect script from user input.
- * Returns null for pure CJK Kanji/Hanzi so user's current language choice is preserved.
+ * When `defaultKanjiToJa` is true (used in Omni-Search), pure Hanzi/Kanji defaults to Japanese ('ja').
  */
-export function detectLanguage(text: string): Lang | null {
+export function detectLanguage(text: string, options?: { defaultKanjiToJa?: boolean }): Lang | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
 
@@ -119,6 +119,10 @@ export function detectLanguage(text: string): Lang | null {
   // Predominantly Latin letters -> English
   if (/[A-Za-z]/.test(trimmed) && !/[\u4E00-\u9FFF]/.test(trimmed)) {
     return 'en';
+  }
+  // Pure Kanji / CJK ideographs -> default to Japanese in Omni-Search mode
+  if (options?.defaultKanjiToJa && /[\u4E00-\u9FFF]/.test(trimmed)) {
+    return 'ja';
   }
   return null;
 }

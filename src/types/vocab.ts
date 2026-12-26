@@ -76,6 +76,12 @@ export interface AppSettings {
   desiredRetention: number;      // FSRS desired retention (0.8 - 0.95)
   defaultCaptureStatus: 'inbox' | 'active';
   dismissedIosPwaTip: boolean;
+  // Dictionary & BYOK AI optional settings (stored locally in IndexedDB)
+  krdictApiKey?: string;
+  aiBaseUrl?: string;
+  aiApiKey?: string;
+  aiModel?: string;
+  dictProxyBaseUrl?: string;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -86,6 +92,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   desiredRetention: 0.9,
   defaultCaptureStatus: 'inbox',
   dismissedIosPwaTip: false,
+  krdictApiKey: '',
+  aiBaseUrl: 'https://api.openai.com/v1',
+  aiApiKey: '',
+  aiModel: 'gpt-4o-mini',
+  dictProxyBaseUrl: '',
 };
 
 export function isJaMeta(lang: Lang, meta: VocabItem['meta']): meta is JaMeta {

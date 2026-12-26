@@ -6,6 +6,39 @@ import { VitePWA } from 'vite-plugin-pwa'
 const rawBase = process.env.VITE_BASE_PATH || '/'
 const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
 
+const dictProxy = {
+  '/api/dict/youdao': {
+    target: 'https://dict.youdao.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/dict\/youdao/, ''),
+  },
+  '/api/dict/jotoba': {
+    target: 'https://jotoba.de',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/dict\/jotoba/, ''),
+  },
+  '/api/dict/jisho': {
+    target: 'https://jisho.org',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/dict\/jisho/, ''),
+  },
+  '/api/dict/krdict': {
+    target: 'https://krdict.korean.go.kr',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/dict\/krdict/, ''),
+  },
+  '/api/dict/freedict': {
+    target: 'https://api.dictionaryapi.dev',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/dict\/freedict/, ''),
+  },
+  '/api/dict/wiktionary': {
+    target: 'https://freedictionaryapi.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/dict\/wiktionary/, ''),
+  },
+}
+
 export default defineConfig({
   base,
   plugins: [
@@ -41,16 +74,22 @@ export default defineConfig({
         ],
       },
       workbox: {
-        cacheId: 'trilex-shell-v2',
+        cacheId: 'trilex-shell-v3',
         skipWaiting: true,
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         cleanupOutdatedCaches: true,
+        navigateFallbackDenylist: [/^\/api\//],
       },
     }),
   ],
   server: {
     host: true,
     port: 5173,
+    proxy: dictProxy,
+  },
+  preview: {
+    host: true,
+    proxy: dictProxy,
   },
 })

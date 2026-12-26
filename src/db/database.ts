@@ -21,10 +21,17 @@ interface MetaRecord {
   value: unknown;
 }
 
+export interface DictCacheRecord {
+  key: string;
+  cachedAt: number;
+  payload: unknown;
+}
+
 class TriLexDB extends Dexie {
   vocab!: Table<VocabItem, string>;
   reviewLogs!: Table<ReviewLogEntry, number>;
   meta!: Table<MetaRecord, string>;
+  dictCache!: Table<DictCacheRecord, string>;
 
   constructor() {
     super('TriLexDB');
@@ -32,6 +39,12 @@ class TriLexDB extends Dexie {
       vocab: 'id, lang, status, term, encounterCount, createdAt, updatedAt, fsrs.due, *tags, *linkedIds',
       reviewLogs: '++id, vocabId, lang, rating, reviewedAt, dayKey',
       meta: 'key',
+    });
+    this.version(2).stores({
+      vocab: 'id, lang, status, term, encounterCount, createdAt, updatedAt, fsrs.due, *tags, *linkedIds',
+      reviewLogs: '++id, vocabId, lang, rating, reviewedAt, dayKey',
+      meta: 'key',
+      dictCache: 'key, cachedAt',
     });
   }
 }
@@ -350,6 +363,74 @@ export async function setVocabStatus(id: string, status: WordStatus): Promise<vo
     fsrs: nextFsrs,
     updatedAt: now,
   });
+}
+
+export async function bumpEncounterAndAddContext(
+  id: string,
+  context?: { sentence: string; translation?: string; source?: string },
+): Promise<VocabItem | undefined> {
+  const now = Date.now();
+  const current = await db.vocab.get(id);
+  if (!current) return undefined;
+
+  const trimmedSentence = context?.sentence?.trim();
+  const nextContexts = trimmedSentence
+    ? current.contexts.some((c) => c.sentence === trimmedSentence)
+      ? current.contexts
+      : [
+          {
+            id: createId('ctx'),
+            sentence: trimmedSentence,
+            translation: context?.translation?.trim() || undefined,
+            source: context?.source?.trim() || undefined,
+            addedAt: now,
+          },
+          ...current.contexts,
+        ]
+    : current.contexts;
+
+  const updated: VocabItem = {
+    ...current,
+    encounterCount: current.encounterCount + 1,
+    contexts: nextContexts,
+    status: current.status === 'archived' ? 'inbox' : current.status,
+    updatedAt: now,
+  };
+  await db.vocab.put(updated);
+  return updated;
+}
+
+const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+export async function getCachedDictLookup<T>(
+  key: string,
+  ttlMs: number = DEFAULT_CACHE_TTL_MS,
+): Promise<T | null> {
+  try {
+    const rec = await db.dictCache.get(key);
+    if (!rec) return null;
+    if (Date.now() - rec.cachedAt > ttlMs) {
+      await db.dictCache.delete(key).catch(() => {});
+      return null;
+    }
+    return rec.payload as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function setCachedDictLookup<T>(key: string, payload: T): Promise<void> {
+  try {
+    await db.dictCache.put({ key, cachedAt: Date.now(), payload });
+    // Prune very old cache entries lazily if cache grows large
+    const count = await db.dictCache.count();
+    if (count > 250) {
+      const oldest = await db.dictCache.orderBy('cachedAt').limit(count - 200).primaryKeys();
+      await db.dictCache.bulkDelete(oldest);
+    }
+  } catch {
+    // Ignore quota errors on cache writes
+  }
 }
 
 export async function promoteAllInbox(lang?: Lang): Promise<number> {

@@ -6,6 +6,7 @@ import {
   Layers,
   Moon,
   Plus,
+  Search,
   Share,
   Sun,
   X,
@@ -16,9 +17,16 @@ import { InboxView } from './components/inbox/InboxView';
 import { LibraryView } from './components/library/LibraryView';
 import { WordDetailSheet } from './components/library/WordDetailSheet';
 import { ReviewView } from './components/review/ReviewView';
+import { OmniSearchCenter } from './components/search/OmniSearchCenter';
 import { ToastBanner, type ToastMessage } from './components/shared/ToastBanner';
 import { StatsSettingsView } from './components/stats/StatsSettingsView';
-import { db, ensureInitialized, loadSettings, saveSettings } from './db/database';
+import {
+  db,
+  ensureInitialized,
+  loadSettings,
+  saveSettings,
+  type CaptureWordInput,
+} from './db/database';
 import { isCardDue } from './services/fsrsService';
 import { initSpeechVoices } from './services/ttsService';
 import {
@@ -27,7 +35,12 @@ import {
   type Lang,
   type VocabItem,
 } from './types/vocab';
-import { getLocalDayKey, isIosSafariNonStandalone, LANG_CONFIG } from './utils/langUtils';
+import {
+  detectLanguage,
+  getLocalDayKey,
+  isIosSafariNonStandalone,
+  LANG_CONFIG,
+} from './utils/langUtils';
 
 type TabId = 'review' | 'inbox' | 'library' | 'stats';
 
@@ -37,11 +50,42 @@ export default function App() {
   const [activeLang, setActiveLang] = useState<Lang>('ja');
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
 
-  // Sheet states
+  // Omni-Search state (unified lookup + local vault search)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchLang, setSearchLang] = useState<Lang>('ja');
+  const [searchAutoLang, setSearchAutoLang] = useState<Lang | null>(null);
+  const [searchManualLock, setSearchManualLock] = useState(false);
+  const [searchSubmitCounter, setSearchSubmitCounter] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+
+  // Manual Capture / Edit Sheet states
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureInitialLang, setCaptureInitialLang] = useState<Lang>('ja');
+  const [capturePrefill, setCapturePrefill] = useState<Partial<CaptureWordInput> | null>(null);
   const [editingItem, setEditingItem] = useState<VocabItem | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+
+  // Keep header height synced to CSS variable so OmniSearchCenter docks pixel-flush under safe-top header
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const sync = () => {
+      document.documentElement.style.setProperty(
+        '--omni-header-height',
+        `${Math.round(el.getBoundingClientRect().height)}px`,
+      );
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    window.addEventListener('resize', sync);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, []);
 
   // Periodic tick to keep FSRS learning steps & relative due times fresh without impure Date.now() in render
   useEffect(() => {
@@ -134,39 +178,91 @@ export default function App() {
     return { totalDue: due, inboxCount: inbox, todayReviewedByLang: byLang };
   }, [allItems, reviewLogs, nowTick]);
 
-  // Global keyboard shortcuts (desktop convenience)
+  const focusOmniSearch = useCallback(
+    (prefillLang?: Lang) => {
+      if (prefillLang) {
+        setSearchLang(prefillLang);
+        setSearchManualLock(false);
+        setSearchAutoLang(null);
+      } else if (!searchQuery.trim()) {
+        setSearchLang(activeLang);
+      }
+      setSearchOpen(true);
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    },
+    [activeLang, searchQuery],
+  );
+
+  const handleSearchQueryChange = (val: string) => {
+    setSearchQuery(val);
+    if (!searchOpen) setSearchOpen(true);
+    if (!val.trim()) {
+      setSearchManualLock(false);
+      setSearchAutoLang(null);
+      return;
+    }
+    if (!searchManualLock) {
+      const detected = detectLanguage(val, { defaultKanjiToJa: true });
+      if (detected) {
+        setSearchLang(detected);
+        setSearchAutoLang(detected);
+      }
+    }
+  };
+
+  const handleSearchManualLang = (nextLang: Lang) => {
+    setSearchLang(nextLang);
+    setSearchManualLock(searchQuery.trim().length > 0);
+    setSearchAutoLang(null);
+  };
+
+  // Global keyboard shortcuts (Ctrl/Cmd + K focuses top Omni-Search, Esc closes overlays)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (captureOpen) {
           setCaptureOpen(false);
           setEditingItem(null);
+          setCapturePrefill(null);
         } else if (detailStack.length > 0) {
           setDetailStack([]);
+        } else if (searchOpen) {
+          setSearchOpen(false);
+          searchInputRef.current?.blur();
         }
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setEditingItem(null);
-        setCaptureInitialLang(activeLang);
-        setCaptureOpen(true);
+        focusOmniSearch();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [captureOpen, detailStack.length, activeLang]);
+  }, [captureOpen, detailStack.length, searchOpen, focusOmniSearch]);
 
   const openQuickCapture = useCallback(
     (lang?: Lang) => {
       setEditingItem(null);
+      setCapturePrefill(null);
       setCaptureInitialLang(lang ?? activeLang);
       setCaptureOpen(true);
     },
     [activeLang],
   );
 
+  const openPrefilledCapture = useCallback(
+    (prefill: Partial<CaptureWordInput>) => {
+      setEditingItem(null);
+      setCapturePrefill(prefill);
+      setCaptureInitialLang(prefill.lang ?? activeLang);
+      setCaptureOpen(true);
+    },
+    [activeLang],
+  );
+
   const openEdit = useCallback((item: VocabItem) => {
+    setCapturePrefill(null);
     setEditingItem(item);
     setCaptureInitialLang(item.lang);
     setCaptureOpen(true);
@@ -189,40 +285,126 @@ export default function App() {
     [settings.dismissedIosPwaTip],
   );
 
+  const searchLangCfg = LANG_CONFIG[searchLang];
+
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
       {/* Global Toast */}
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
-      {/* Minimalist Fixed iOS Glass Header (pushed clear of iOS status-bar progressive blur) */}
-      <header className="ios-glass z-30 shrink-0 border-b border-[var(--border-subtle)] pt-safe">
-        <div className="mx-auto flex h-12 max-w-2xl items-center justify-between px-4">
-          <div className="flex items-center gap-2.5">
-            {/* Brand Tri-Bar Mark */}
+      {/* Top iOS Anti-Blur Header with Integrated Omni-Search Bar */}
+      <header
+        ref={headerRef}
+        className="ios-glass z-[60] shrink-0 border-b border-[var(--border-subtle)] pt-safe"
+      >
+        <div className="mx-auto flex h-13 max-w-2xl items-center gap-2.5 px-3.5">
+          {/* Compact Brand Mark */}
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(false);
+              setActiveTab('review');
+            }}
+            aria-label="TriLex 首页"
+            className="flex shrink-0 items-center gap-2 active:scale-95"
+          >
             <div className="flex flex-col gap-[3px]" aria-hidden="true">
               <span className="h-[3px] w-4 rounded-full bg-[var(--ja-accent)]" />
               <span className="h-[3px] w-3 rounded-full bg-[var(--en-accent)]" />
               <span className="h-[3px] w-2 rounded-full bg-[var(--ko-accent)]" />
             </div>
-            <span className="font-en text-[15px] font-bold tracking-tight text-[var(--text-primary)]">
+            <span className="font-en hidden text-[15px] font-bold tracking-tight text-[var(--text-primary)] sm:inline">
               TriLex
             </span>
-            <span className="hidden rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] sm:inline-block">
-              日 · 英 · 韩
-            </span>
+          </button>
+
+          {/* Unified Omni-Search Input ("查词 + 搜词库") */}
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--text-muted)]" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              enterKeyHint="search"
+              lang={searchLangCfg.htmlLang}
+              value={searchQuery}
+              onFocus={() => setSearchOpen(true)}
+              onChange={(e) => handleSearchQueryChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  setSearchOpen(true);
+                  setSearchSubmitCounter((c) => c + 1);
+                }
+              }}
+              placeholder="查日/英/韩词典或搜词库..."
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              className={`${searchLangCfg.fontClass} h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-16 pl-9 text-sm text-[var(--text-primary)] placeholder:font-zh placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none`}
+            />
+
+            <div className="absolute right-1.5 flex items-center gap-1">
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSearchManualLock(false);
+                    setSearchAutoLang(null);
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label="清空查词输入"
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <kbd className="font-mono-tech hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block">
+                  ⌘K
+                </kbd>
+              )}
+
+              {/* Current detected/selected lang pill */}
+              <button
+                type="button"
+                onClick={() => {
+                  const next: Lang = searchLang === 'ja' ? 'en' : searchLang === 'en' ? 'ko' : 'ja';
+                  handleSearchManualLang(next);
+                  setSearchOpen(true);
+                }}
+                title="点击切换查词主语种"
+                style={{
+                  color: searchLangCfg.accentVar,
+                  backgroundColor: searchLangCfg.softVar,
+                  borderColor: searchLangCfg.borderVar,
+                }}
+                className="flex h-6 min-w-6 items-center justify-center rounded-lg border px-1.5 text-[11px] font-bold leading-none active:scale-95"
+              >
+                {searchLangCfg.shortLabel}
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="hidden text-[11px] text-[var(--text-muted)] sm:inline">
-              Local-First · 离线可用
-            </span>
+          {/* Right Action: Close Omni-Search or Toggle Theme */}
+          {searchOpen ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(false);
+                searchInputRef.current?.blur();
+              }}
+              className="shrink-0 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-semibold text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+            >
+              取消
+            </button>
+          ) : (
             <button
               type="button"
               onClick={() =>
                 handleUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
               }
               aria-label="切换深浅色主题"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
             >
               {settings.theme === 'dark' ? (
                 <Sun className="h-3.5 w-3.5" />
@@ -230,9 +412,39 @@ export default function App() {
                 <Moon className="h-3.5 w-3.5" />
               )}
             </button>
-          </div>
+          )}
         </div>
       </header>
+
+      {/* Unified Omni-Search Overlay Panel (Local Vault Hit + Parallel Online Dictionary + AI Deep Parse) */}
+      {searchOpen && (
+        <OmniSearchCenter
+          query={searchQuery}
+          lang={searchLang}
+          autoDetectedLang={searchAutoLang}
+          submitCounter={searchSubmitCounter}
+          allItems={allItems}
+          settings={settings}
+          onChangeLang={handleSearchManualLang}
+          onOpenDetail={openDetail}
+          onManualCapture={(prefill) => {
+            setSearchOpen(false);
+            openPrefilledCapture(prefill);
+          }}
+          onOpenAiSettings={() => {
+            setActiveTab('stats');
+            window.setTimeout(() => {
+              document.getElementById('dict-ai-settings')?.scrollIntoView({ behavior: 'smooth' });
+            }, 80);
+          }}
+          onClose={() => {
+            setSearchOpen(false);
+            searchInputRef.current?.blur();
+          }}
+          onNotify={notify}
+          onDataChanged={bumpNowTick}
+        />
+      )}
 
       {/* Scrollable Main Content Area */}
       <main className="scroll-touch flex-1 overflow-y-auto overscroll-y-contain">
@@ -273,7 +485,7 @@ export default function App() {
                   onUpdateSettings={handleUpdateSettings}
                   onEditItem={openEdit}
                   onOpenDetail={openDetail}
-                  onQuickCapture={openQuickCapture}
+                  onQuickCapture={(l) => focusOmniSearch(l)}
                   onNotify={notify}
                 />
               )}
@@ -284,7 +496,7 @@ export default function App() {
                   speechRate={settings.speechRate}
                   onEditItem={openEdit}
                   onOpenDetail={openDetail}
-                  onQuickCapture={openQuickCapture}
+                  onQuickCapture={(l) => focusOmniSearch(l)}
                   onNotify={notify}
                 />
               )}
@@ -336,12 +548,16 @@ export default function App() {
             onClick={() => setActiveTab('inbox')}
           />
 
-          {/* Center Quick Capture FAB */}
+          {/* Center Thumb-Reachable Omni-Search / Quick Capture Trigger */}
           <div className="flex items-center justify-center">
             <button
               type="button"
-              onClick={() => openQuickCapture()}
-              aria-label="快速录入生词"
+              onClick={() => focusOmniSearch()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                openQuickCapture();
+              }}
+              aria-label="查词与录入生词"
               style={{ backgroundColor: LANG_CONFIG[activeLang].accentVar }}
               className="flex h-11 w-14 items-center justify-center rounded-2xl text-white shadow-lg transition active:scale-90"
             >
@@ -364,17 +580,25 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Quick Capture / Full Edit Bottom Sheet */}
+      {/* Manual Capture / Full Edit Bottom Sheet */}
       {captureOpen && (
         <QuickCaptureSheet
-          key={editingItem ? `edit-${editingItem.id}` : `new-${captureInitialLang}`}
+          key={
+            editingItem
+              ? `edit-${editingItem.id}`
+              : capturePrefill
+                ? `prefill-${capturePrefill.term ?? 'x'}-${captureInitialLang}`
+                : `new-${captureInitialLang}`
+          }
           initialLang={captureInitialLang}
           defaultStatus={settings.defaultCaptureStatus}
           editItem={editingItem}
+          prefill={capturePrefill}
           allItems={allItems}
           onClose={() => {
             setCaptureOpen(false);
             setEditingItem(null);
+            setCapturePrefill(null);
           }}
           onSaved={(item, info) => {
             bumpNowTick();

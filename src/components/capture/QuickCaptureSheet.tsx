@@ -14,6 +14,7 @@ import {
   captureWord,
   createId,
   updateVocabItem,
+  type CaptureWordInput,
 } from '../../db/database';
 import {
   createEmptyMeta,
@@ -43,6 +44,7 @@ interface QuickCaptureSheetProps {
   initialLang: Lang;
   defaultStatus: 'inbox' | 'active';
   editItem?: VocabItem | null;
+  prefill?: Partial<CaptureWordInput> | null;
   allItems: VocabItem[];
   onClose: () => void;
   onSaved: (item: VocabItem, info: { wasDuplicate?: boolean; isEdit?: boolean }) => void;
@@ -56,6 +58,7 @@ export function QuickCaptureSheet({
   initialLang,
   defaultStatus,
   editItem,
+  prefill,
   allItems,
   onClose,
   onSaved,
@@ -64,19 +67,24 @@ export function QuickCaptureSheet({
 }: QuickCaptureSheetProps) {
   const isEdit = Boolean(editItem);
 
-  const [lang, setLang] = useState<Lang>(editItem?.lang ?? initialLang);
+  const [lang, setLang] = useState<Lang>(editItem?.lang ?? prefill?.lang ?? initialLang);
   const [autoDetectedLang, setAutoDetectedLang] = useState<Lang | null>(null);
-  const [manualLangLocked, setManualLangLocked] = useState<boolean>(isEdit);
+  const [manualLangLocked, setManualLangLocked] = useState<boolean>(isEdit || Boolean(prefill?.lang));
 
-  const [term, setTerm] = useState(() => editItem?.term ?? '');
-  const [meaning, setMeaning] = useState(() => editItem?.meaning ?? '');
-  const [status, setStatus] = useState<WordStatus>(() => editItem?.status ?? defaultStatus);
-  const [showDetails, setShowDetails] = useState<boolean>(isEdit);
+  const [term, setTerm] = useState(() => editItem?.term ?? prefill?.term ?? '');
+  const [meaning, setMeaning] = useState(() => editItem?.meaning ?? prefill?.meaning ?? '');
+  const [status, setStatus] = useState<WordStatus>(
+    () => editItem?.status ?? prefill?.status ?? defaultStatus,
+  );
+  const [showDetails, setShowDetails] = useState<boolean>(
+    isEdit || Boolean(prefill?.meta || prefill?.context?.sentence),
+  );
 
   // Language-specific metas
   const [jaMeta, setJaMeta] = useState<JaMeta>(() => {
-    if (editItem?.lang === 'ja') {
-      const m = editItem.meta as JaMeta;
+    const src = editItem?.lang === 'ja' ? editItem.meta : prefill?.lang === 'ja' ? prefill.meta : null;
+    if (src) {
+      const m = src as JaMeta;
       return {
         reading: m.reading ?? '',
         kanji: m.kanji ?? '',
@@ -88,8 +96,9 @@ export function QuickCaptureSheet({
     return createEmptyMeta('ja') as JaMeta;
   });
   const [enMeta, setEnMeta] = useState<EnMeta>(() => {
-    if (editItem?.lang === 'en') {
-      const m = editItem.meta as EnMeta;
+    const src = editItem?.lang === 'en' ? editItem.meta : prefill?.lang === 'en' ? prefill.meta : null;
+    if (src) {
+      const m = src as EnMeta;
       return {
         phonetic: m.phonetic ?? '',
         collocations: m.collocations ?? [],
@@ -100,8 +109,9 @@ export function QuickCaptureSheet({
     return createEmptyMeta('en') as EnMeta;
   });
   const [koMeta, setKoMeta] = useState<KoMeta>(() => {
-    if (editItem?.lang === 'ko') {
-      const m = editItem.meta as KoMeta;
+    const src = editItem?.lang === 'ko' ? editItem.meta : prefill?.lang === 'ko' ? prefill.meta : null;
+    if (src) {
+      const m = src as KoMeta;
       return {
         baseForm: m.baseForm ?? '',
         actualPronunciation: m.actualPronunciation ?? '',
@@ -115,12 +125,12 @@ export function QuickCaptureSheet({
 
   // Context sentence fields (for quick capture or editing existing contexts)
   const [contexts, setContexts] = useState<ContextEntry[]>(() => editItem?.contexts ?? []);
-  const [sentence, setSentence] = useState('');
-  const [translation, setTranslation] = useState('');
-  const [source, setSource] = useState('');
+  const [sentence, setSentence] = useState(() => prefill?.context?.sentence ?? '');
+  const [translation, setTranslation] = useState(() => prefill?.context?.translation ?? '');
+  const [source, setSource] = useState(() => prefill?.context?.source ?? '');
 
   // Tags & cognate links
-  const [tags, setTags] = useState<string[]>(() => editItem?.tags ?? []);
+  const [tags, setTags] = useState<string[]>(() => editItem?.tags ?? prefill?.tags ?? []);
   const [tagInput, setTagInput] = useState('');
   const [linkedIds, setLinkedIds] = useState<string[]>(() => editItem?.linkedIds ?? []);
 
