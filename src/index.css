@@ -153,10 +153,9 @@ input[type="search"]::-webkit-search-decoration {
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
-/* Compact bottom clearance for floating iOS capsule dock: hugs the Home Indicator cleanly
-   without leaving a large empty 34px void on Face ID iPhones */
+/* Compact bottom clearance for floating iOS capsule dock: hugs the Home Indicator (~10px on Face ID iPhone) */
 .dock-bottom {
-  padding-bottom: max(calc(env(safe-area-inset-bottom, 0px) - 16px), 10px);
+  padding-bottom: max(calc(env(safe-area-inset-bottom, 0px) - 24px), 8px);
 }
 .scroll-touch {
   -webkit-overflow-scrolling: touch;

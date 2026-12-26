@@ -371,7 +371,7 @@ export function OmniSearchCenter({
 
   return (
     <div
-      className="fixed inset-x-0 bottom-0 z-50 flex flex-col bg-[var(--bg-base)]/98 backdrop-blur-xl animate-fade-in"
+      className="fixed inset-x-0 bottom-0 z-50 flex flex-col bg-[var(--bg-base)]/98 backdrop-blur-xl transition-[top] duration-250 ease-out animate-fade-in"
       style={{ top: 'var(--omni-header-height, 64px)' }}
     >
       <div className="scroll-touch flex-1 overflow-y-auto overscroll-y-contain">

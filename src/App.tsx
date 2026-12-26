@@ -292,127 +292,145 @@ export default function App() {
       {/* Global Toast */}
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
-      {/* Top iOS Anti-Blur Header with Integrated Omni-Search Bar */}
+      {/* Top iOS Anti-Blur Header: Apple-style 2-row layout (Row 1 brand smoothly collapses while searching) */}
       <header
         ref={headerRef}
         className="ios-glass z-[60] shrink-0 border-b border-[var(--border-subtle)] pt-safe"
       >
-        <div className="mx-auto flex h-13 max-w-2xl items-center gap-2.5 px-3.5">
-          {/* Compact Brand Mark */}
-          <button
-            type="button"
-            onClick={() => {
-              setSearchOpen(false);
-              setActiveTab('review');
-            }}
-            aria-label="TriLex 首页"
-            className="flex shrink-0 items-center gap-2 active:scale-95"
+        <div className="mx-auto max-w-2xl px-4 pt-1 pb-2.5">
+          {/* Row 1: Brand Title + Theme Switch (smoothly collapses like iOS Notes/Search when search opens) */}
+          <div
+            aria-hidden={searchOpen}
+            className={`grid transition-[grid-template-rows,opacity,margin] duration-250 ease-out ${
+              searchOpen
+                ? 'pointer-events-none mb-0 grid-rows-[0fr] opacity-0'
+                : 'mb-2.5 grid-rows-[1fr] opacity-100'
+            }`}
           >
-            <div className="flex flex-col gap-[3px]" aria-hidden="true">
-              <span className="h-[3px] w-4 rounded-full bg-[var(--ja-accent)]" />
-              <span className="h-[3px] w-3 rounded-full bg-[var(--en-accent)]" />
-              <span className="h-[3px] w-2 rounded-full bg-[var(--ko-accent)]" />
-            </div>
-            <span className="font-en hidden text-[15px] font-bold tracking-tight text-[var(--text-primary)] sm:inline">
-              TriLex
-            </span>
-          </button>
-
-          {/* Unified Omni-Search Input ("查词 + 搜词库") */}
-          <div className="relative flex min-w-0 flex-1 items-center">
-            <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--text-muted)]" />
-            <input
-              ref={searchInputRef}
-              type="search"
-              enterKeyHint="search"
-              lang={searchLangCfg.htmlLang}
-              value={searchQuery}
-              onFocus={() => setSearchOpen(true)}
-              onChange={(e) => handleSearchQueryChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  setSearchOpen(true);
-                  setSearchSubmitCounter((c) => c + 1);
-                }
-              }}
-              placeholder="查日/英/韩词典或搜词库..."
-              autoComplete="off"
-              autoCorrect="off"
-              spellCheck={false}
-              className={`${searchLangCfg.fontClass} h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-16 pl-9 text-sm text-[var(--text-primary)] placeholder:font-zh placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none`}
-            />
-
-            <div className="absolute right-1.5 flex items-center gap-1">
-              {searchQuery ? (
+            <div className="overflow-hidden">
+              <div className="flex h-8 items-center justify-between">
                 <button
                   type="button"
                   onClick={() => {
-                    setSearchQuery('');
-                    setSearchManualLock(false);
-                    setSearchAutoLang(null);
-                    searchInputRef.current?.focus();
+                    setSearchOpen(false);
+                    setActiveTab('review');
                   }}
-                  aria-label="清空查词输入"
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  aria-label="TriLex 首页"
+                  className="flex items-center gap-2.5 active:scale-[0.98]"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <div className="flex flex-col gap-[3px]" aria-hidden="true">
+                    <span className="h-[3px] w-4 rounded-full bg-[var(--ja-accent)]" />
+                    <span className="h-[3px] w-3 rounded-full bg-[var(--en-accent)]" />
+                    <span className="h-[3px] w-2 rounded-full bg-[var(--ko-accent)]" />
+                  </div>
+                  <span className="font-en text-[19px] font-bold tracking-tight text-[var(--text-primary)]">
+                    TriLex
+                  </span>
+                  <span className="rounded-md bg-[var(--bg-elevated)]/80 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[var(--text-muted)]">
+                    日 · 英 · 韩
+                  </span>
                 </button>
-              ) : (
-                <kbd className="font-mono-tech hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block">
-                  ⌘K
-                </kbd>
-              )}
 
-              {/* Current detected/selected lang pill */}
-              <button
-                type="button"
-                onClick={() => {
-                  const next: Lang = searchLang === 'ja' ? 'en' : searchLang === 'en' ? 'ko' : 'ja';
-                  handleSearchManualLang(next);
-                  setSearchOpen(true);
-                }}
-                title="点击切换查词主语种"
-                style={{
-                  color: searchLangCfg.accentVar,
-                  backgroundColor: searchLangCfg.softVar,
-                  borderColor: searchLangCfg.borderVar,
-                }}
-                className="flex h-6 min-w-6 items-center justify-center rounded-lg border px-1.5 text-[11px] font-bold leading-none active:scale-95"
-              >
-                {searchLangCfg.shortLabel}
-              </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+                  }
+                  aria-label="切换深浅色主题"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+                >
+                  {settings.theme === 'dark' ? (
+                    <Sun className="h-3.5 w-3.5" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Right Action: Close Omni-Search or Toggle Theme */}
-          {searchOpen ? (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchOpen(false);
-                searchInputRef.current?.blur();
-              }}
-              className="shrink-0 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-semibold text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
-            >
-              取消
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() =>
-                handleUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
-              }
-              aria-label="切换深浅色主题"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
-            >
-              {settings.theme === 'dark' ? (
-                <Sun className="h-3.5 w-3.5" />
-              ) : (
-                <Moon className="h-3.5 w-3.5" />
-              )}
-            </button>
-          )}
+          {/* Row 2: Full-Width Apple-Style Omni-Search Bar */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--text-muted)]" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                enterKeyHint="search"
+                lang={searchLangCfg.htmlLang}
+                value={searchQuery}
+                onFocus={() => setSearchOpen(true)}
+                onChange={(e) => handleSearchQueryChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    setSearchOpen(true);
+                    setSearchSubmitCounter((c) => c + 1);
+                  }
+                }}
+                placeholder="查日/英/韩词典或搜词库..."
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                className={`${searchLangCfg.fontClass} h-10 w-full rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-16 pl-10 text-sm text-[var(--text-primary)] placeholder:font-zh placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--border-strong)] focus:outline-none`}
+              />
+
+              <div className="absolute right-2 flex items-center gap-1.5">
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchManualLock(false);
+                      setSearchAutoLang(null);
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label="清空查词输入"
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <kbd className="font-mono-tech hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block">
+                    ⌘K
+                  </kbd>
+                )}
+
+                {/* Current detected/selected lang pill */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Lang = searchLang === 'ja' ? 'en' : searchLang === 'en' ? 'ko' : 'ja';
+                    handleSearchManualLang(next);
+                    setSearchOpen(true);
+                  }}
+                  title="点击切换查词主语种"
+                  style={{
+                    color: searchLangCfg.accentVar,
+                    backgroundColor: searchLangCfg.softVar,
+                    borderColor: searchLangCfg.borderVar,
+                  }}
+                  className="flex h-6 min-w-6 items-center justify-center rounded-lg border px-1.5 text-[11px] font-bold leading-none active:scale-95"
+                >
+                  {searchLangCfg.shortLabel}
+                </button>
+              </div>
+            </div>
+
+            {/* Smooth Cancel button on the right when Omni-Search is open */}
+            {searchOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchOpen(false);
+                  searchInputRef.current?.blur();
+                }}
+                className="animate-fade-in shrink-0 whitespace-nowrap rounded-xl px-2 py-2 text-[14px] font-medium text-[var(--text-primary)] active:opacity-60"
+              >
+                取消
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -526,11 +544,11 @@ export default function App() {
         </div>
       </main>
 
-      {/* Floating iOS Capsule Tab Bar — compact bottom clearance hugs the Home Indicator cleanly */}
-      <div className="z-40 shrink-0 px-3.5 pt-1 dock-bottom">
+      {/* Floating iOS Capsule Tab Bar — sits low & calm just above the Home Indicator */}
+      <div className="z-40 shrink-0 px-3.5 pt-0.5 dock-bottom">
         <nav
           aria-label="主导航"
-          className="ios-glass mx-auto grid h-[58px] max-w-2xl grid-cols-5 items-center rounded-[24px] border border-[var(--border-strong)]/80 px-1.5 shadow-[0_10px_32px_rgba(0,0,0,0.32)]"
+          className="ios-glass mx-auto grid h-[56px] max-w-2xl grid-cols-5 items-center rounded-[24px] border border-[var(--border-strong)]/80 px-1.5 shadow-[0_10px_32px_rgba(0,0,0,0.34)] ring-1 ring-white/[0.04]"
         >
           <TabItem
             icon={Layers}
