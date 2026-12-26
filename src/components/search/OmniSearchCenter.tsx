@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Scissors,
   Search,
   Settings2,
   Sparkles,
@@ -23,12 +24,14 @@ import {
   type CaptureWordInput,
 } from '../../db/database';
 import {
+  breakdownTextWithAi,
   getExternalDictLinks,
   lookupOnlineDictionary,
   lookupWithAi,
   playDictionaryAudio,
   type LookupResponse,
   type LookupResult,
+  type TextBreakdownResult,
 } from '../../services/dictionary';
 import { speakText } from '../../services/ttsService';
 import type {
@@ -96,13 +99,16 @@ export function OmniSearchCenter({
     error: string | null;
   }>({ loading: false, response: null, error: null });
 
-  // AI deep parse state
+  // AI deep parse & sentence breakdown state
   const [aiState, setAiState] = useState<{
     loading: boolean;
+    mode: 'single' | 'breakdown' | null;
     result: LookupResult | null;
+    breakdown: TextBreakdownResult | null;
     error: string | null;
     needsConfig: boolean;
-  }>({ loading: false, result: null, error: null, needsConfig: false });
+  }>({ loading: false, mode: null, result: null, breakdown: null, error: null, needsConfig: false });
+  const [bulkSavingBreakdown, setBulkSavingBreakdown] = useState(false);
 
   // Per-card quick context inputs and saved status
   const [encounterContext, setEncounterContext] = useState('');
@@ -195,7 +201,14 @@ export function OmniSearchCenter({
         response: prev.response?.query === trimmedQuery && prev.response?.lang === lang ? prev.response : null,
         error: null,
       }));
-      setAiState({ loading: false, result: null, error: null, needsConfig: false });
+      setAiState({
+        loading: false,
+        mode: null,
+        result: null,
+        breakdown: null,
+        error: null,
+        needsConfig: false,
+      });
 
       try {
         const res = await lookupOnlineDictionary(trimmedQuery, lang, {
@@ -238,20 +251,127 @@ export function OmniSearchCenter({
   const handleAiDeepLookup = async () => {
     if (!trimmedQuery) return;
     if (!settings.aiApiKey?.trim()) {
-      setAiState({ loading: false, result: null, error: null, needsConfig: true });
+      setAiState({
+        loading: false,
+        mode: 'single',
+        result: null,
+        breakdown: null,
+        error: null,
+        needsConfig: true,
+      });
       return;
     }
-    setAiState({ loading: true, result: null, error: null, needsConfig: false });
+    setAiState({
+      loading: true,
+      mode: 'single',
+      result: null,
+      breakdown: null,
+      error: null,
+      needsConfig: false,
+    });
     try {
       const result = await lookupWithAi(trimmedQuery, lang, settings);
-      setAiState({ loading: false, result, error: null, needsConfig: false });
+      setAiState({
+        loading: false,
+        mode: 'single',
+        result,
+        breakdown: null,
+        error: null,
+        needsConfig: false,
+      });
     } catch (err) {
       setAiState({
         loading: false,
+        mode: 'single',
         result: null,
+        breakdown: null,
         error: (err as Error).message || 'AI 解析失败',
         needsConfig: false,
       });
+    }
+  };
+
+  const handleSentenceBreakdown = async () => {
+    if (!trimmedQuery) return;
+    if (!settings.aiApiKey?.trim()) {
+      setAiState({
+        loading: false,
+        mode: 'breakdown',
+        result: null,
+        breakdown: null,
+        error: null,
+        needsConfig: true,
+      });
+      return;
+    }
+    setAiState({
+      loading: true,
+      mode: 'breakdown',
+      result: null,
+      breakdown: null,
+      error: null,
+      needsConfig: false,
+    });
+    try {
+      const breakdown = await breakdownTextWithAi(trimmedQuery, lang, settings, {
+        maxItems: 5,
+        sourceName: '原句拆解',
+      });
+      setAiState({
+        loading: false,
+        mode: 'breakdown',
+        result: null,
+        breakdown,
+        error: null,
+        needsConfig: false,
+      });
+    } catch (err) {
+      setAiState({
+        loading: false,
+        mode: 'breakdown',
+        result: null,
+        breakdown: null,
+        error: (err as Error).message || '整句拆解失败',
+        needsConfig: false,
+      });
+    }
+  };
+
+  const handleSaveAllBreakdown = async () => {
+    if (!aiState.breakdown || aiState.breakdown.items.length === 0) return;
+    setBulkSavingBreakdown(true);
+    let savedNew = 0;
+    let bumped = 0;
+    try {
+      const updatedMap: Record<string, 'inbox' | 'active'> = {};
+      for (const item of aiState.breakdown.items) {
+        if (savedCardMap[item.id]) continue;
+        const ex = item.examples[0];
+        const res = await captureWord({
+          lang: item.lang,
+          term: item.term,
+          meaning: item.meaning || item.secondaryMeanings?.[0] || '',
+          status: 'inbox',
+          meta: item.meta,
+          context: ex
+            ? { sentence: ex.sentence, translation: ex.translation, source: ex.source }
+            : undefined,
+          tags: ['原句拆解'],
+        });
+        updatedMap[item.id] = 'inbox';
+        if (res.wasDuplicate) bumped += 1;
+        else savedNew += 1;
+      }
+      setSavedCardMap((prev) => ({ ...prev, ...updatedMap }));
+      onDataChanged();
+      onNotify(
+        bumped > 0
+          ? `已批量收入 ${savedNew} 词至收件箱，${bumped} 个已有词遭遇 +1`
+          : `已将 ${savedNew} 个拆解表达全部收入收件箱`,
+        'success',
+      );
+    } finally {
+      setBulkSavingBreakdown(false);
     }
   };
 
@@ -364,10 +484,18 @@ export function OmniSearchCenter({
 
   const displayedResults = useMemo(() => {
     const list: LookupResult[] = [];
+    if (aiState.breakdown?.items) {
+      for (const item of aiState.breakdown.items) list.push(item);
+    }
     if (aiState.result) list.push(aiState.result);
     for (const r of onlineResults) list.push(r);
     return list;
-  }, [aiState.result, onlineResults]);
+  }, [aiState.breakdown, aiState.result, onlineResults]);
+
+  const looksLikeSentence =
+    trimmedQuery.length >= 10 ||
+    /[。！？.!?,，\n]/.test(trimmedQuery) ||
+    (lang === 'en' && trimmedQuery.split(/\s+/).length >= 3);
 
   return (
     <div
@@ -614,23 +742,43 @@ export function OmniSearchCenter({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={aiState.loading}
-                    onClick={handleAiDeepLookup}
-                    className={`inline-flex h-8 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
-                      shouldHighlightAi
-                        ? 'border-violet-400/55 bg-violet-500/18 text-violet-300 shadow-sm'
-                        : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {aiState.loading ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                    )}
-                    {aiState.loading ? 'AI 解析中...' : 'AI 深度解析'}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={aiState.loading}
+                      onClick={handleSentenceBreakdown}
+                      className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
+                        looksLikeSentence
+                          ? 'border-violet-400/60 bg-violet-500/20 text-violet-200 shadow-sm'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {aiState.loading && aiState.mode === 'breakdown' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Scissors className="h-3.5 w-3.5 text-violet-400" />
+                      )}
+                      {aiState.loading && aiState.mode === 'breakdown' ? '拆解中...' : '拆解整句'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={aiState.loading}
+                      onClick={handleAiDeepLookup}
+                      className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
+                        shouldHighlightAi && !looksLikeSentence
+                          ? 'border-violet-400/55 bg-violet-500/18 text-violet-300 shadow-sm'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {aiState.loading && aiState.mode === 'single' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                      )}
+                      {aiState.loading && aiState.mode === 'single' ? '解析中...' : 'AI 深度解析'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Source Health Badges */}
@@ -684,6 +832,39 @@ export function OmniSearchCenter({
                   <div className="flex items-start gap-2 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                     <span>{aiState.error}</span>
+                  </div>
+                )}
+
+                {/* Sentence / Paragraph Breakdown Summary Banner */}
+                {aiState.breakdown && (
+                  <div className="animate-fade-in space-y-2.5 rounded-2xl border border-violet-400/45 bg-violet-500/10 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-300">
+                        <Scissors className="h-3.5 w-3.5" />
+                        整句精解 · 提炼出 {aiState.breakdown.items.length} 个核心表达
+                      </span>
+                      {aiState.breakdown.items.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={bulkSavingBreakdown}
+                          onClick={handleSaveAllBreakdown}
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-violet-500 px-2.5 text-[11px] font-semibold text-white active:scale-95 disabled:opacity-60"
+                        >
+                          <Inbox className="h-3 w-3" />
+                          全部收入收件箱
+                        </button>
+                      )}
+                    </div>
+                    {aiState.breakdown.translation && (
+                      <p className="font-zh text-sm font-medium leading-relaxed text-[var(--text-primary)]">
+                        {aiState.breakdown.translation}
+                      </p>
+                    )}
+                    {aiState.breakdown.grammarNote && (
+                      <p className="font-zh text-xs leading-relaxed text-[var(--text-secondary)]">
+                        💡 {aiState.breakdown.grammarNote}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -978,16 +1159,24 @@ export function OmniSearchCenter({
                           : `常规词典未直接命中「${trimmedQuery}」`}
                       </p>
                       <p className="font-zh text-xs text-[var(--text-secondary)]">
-                        如果是整句、生僻短语或复杂变形，可以试试「AI 深度解析」，或直接手动收入生词本。
+                        如果是整句、剧集台词或生僻短语，可以一键「拆解整句」挑出核心表达，或用「AI 深度解析」。
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                         <button
                           type="button"
+                          onClick={handleSentenceBreakdown}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/55 bg-violet-500/20 px-3.5 text-xs font-semibold text-violet-200 active:scale-95"
+                        >
+                          <Scissors className="h-3.5 w-3.5" />
+                          AI 拆解句中生词
+                        </button>
+                        <button
+                          type="button"
                           onClick={handleAiDeepLookup}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/50 bg-violet-500/15 px-3.5 text-xs font-semibold text-violet-300 active:scale-95"
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/40 bg-violet-500/12 px-3 text-xs font-semibold text-violet-300 active:scale-95"
                         >
                           <Sparkles className="h-3.5 w-3.5" />
-                          尝试 AI 深度解析
+                          单条深度解析
                         </button>
                         <button
                           type="button"
@@ -998,10 +1187,10 @@ export function OmniSearchCenter({
                               status: settings.defaultCaptureStatus,
                             })
                           }
-                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 text-xs font-semibold text-[var(--text-primary)] active:scale-95"
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] active:scale-95"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          手动录入「{trimmedQuery.slice(0, 12)}」
+                          手动录入
                         </button>
                       </div>
                     </div>

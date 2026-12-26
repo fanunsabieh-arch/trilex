@@ -511,10 +511,17 @@ export default function App() {
               {activeTab === 'inbox' && (
                 <InboxView
                   allItems={allItems}
-                  speechRate={settings.speechRate}
+                  settings={settings}
                   onEditItem={openEdit}
                   onOpenDetail={openDetail}
                   onQuickCapture={(l) => focusOmniSearch(l)}
+                  onOpenAiSettings={() => {
+                    setActiveTab('stats');
+                    window.setTimeout(() => {
+                      document.getElementById('dict-ai-settings')?.scrollIntoView({ behavior: 'smooth' });
+                    }, 80);
+                  }}
+                  onDataChanged={bumpNowTick}
                   onNotify={notify}
                 />
               )}
