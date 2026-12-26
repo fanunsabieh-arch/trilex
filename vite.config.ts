@@ -74,7 +74,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        cacheId: 'trilex-shell-v5',
+        cacheId: 'trilex-shell-v6',
         skipWaiting: true,
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],

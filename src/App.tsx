@@ -288,7 +288,7 @@ export default function App() {
   const searchLangCfg = LANG_CONFIG[searchLang];
 
   return (
-    <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
+    <div className="app-shell bg-[var(--bg-base)] text-[var(--text-primary)]">
       {/* Global Toast */}
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
@@ -466,7 +466,7 @@ export default function App() {
 
       {/* Scrollable Main Content Area */}
       <main className="scroll-touch flex-1 overflow-y-auto overscroll-y-contain">
-        <div className="mx-auto flex min-h-full max-w-2xl flex-col px-4 pt-3 pb-3">
+        <div className="mx-auto flex min-h-full max-w-2xl flex-col px-4 pt-3.5 pb-4">
           {/* Subtle iOS Safari "Add to Home Screen" banner */}
           {showIosBanner && (
             <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
@@ -544,11 +544,11 @@ export default function App() {
         </div>
       </main>
 
-      {/* Floating iOS Capsule Tab Bar — sits low & calm just above the Home Indicator */}
-      <div className="z-40 shrink-0 px-3.5 pt-0.5 dock-bottom">
+      {/* Floating iOS Capsule Tab Bar — sits comfortably above Home Indicator with full standalone height */}
+      <div className="z-40 shrink-0 px-3.5 pt-1.5 dock-bottom">
         <nav
           aria-label="主导航"
-          className="ios-glass mx-auto grid h-[56px] max-w-2xl grid-cols-5 items-center rounded-[24px] border border-[var(--border-strong)]/80 px-1.5 shadow-[0_10px_32px_rgba(0,0,0,0.34)] ring-1 ring-white/[0.04]"
+          className="ios-glass mx-auto grid h-[58px] max-w-2xl grid-cols-5 items-center rounded-[24px] border border-[var(--border-strong)]/80 px-1.5 shadow-[0_10px_32px_rgba(0,0,0,0.34)] ring-1 ring-white/[0.04]"
         >
           <TabItem
             icon={Layers}

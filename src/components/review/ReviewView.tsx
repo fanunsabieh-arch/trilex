@@ -334,7 +334,7 @@ export function ReviewView({
 
       {/* Main Card Area or Caught-Up State */}
       {currentCard ? (
-        <div className="flex flex-1 flex-col justify-between gap-3">
+        <div className="flex flex-1 flex-col justify-between gap-3.5 pb-1">
           <div
             key={currentCard.id}
             className="animate-card-pop flex flex-1 flex-col rounded-[28px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-5 shadow-sm"
@@ -726,7 +726,7 @@ export function ReviewView({
           </div>
 
           {/* Thumb-Zone Bottom Action Dock */}
-          <div className="sticky bottom-0 z-20 pt-0.5">
+          <div className="sticky bottom-0 z-20 pt-1.5">
             {!revealed ? (
               <button
                 type="button"
