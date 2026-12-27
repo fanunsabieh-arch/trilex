@@ -2,8 +2,11 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   BarChart3,
   BookOpen,
+  Cloud,
+  CloudOff,
   Inbox,
   Layers,
+  Loader2,
   Moon,
   Plus,
   Search,
@@ -19,17 +22,29 @@ import { WordDetailSheet } from './components/library/WordDetailSheet';
 import { ReviewView } from './components/review/ReviewView';
 import { OmniSearchCenter } from './components/search/OmniSearchCenter';
 import { ToastBanner, type ToastAction, type ToastMessage } from './components/shared/ToastBanner';
+import type { CloudSyncState } from './components/stats/CloudSyncCard';
 import { StatsSettingsView } from './components/stats/StatsSettingsView';
+import { getSupabaseClient } from './config/supabaseConfig';
 import {
   db,
   deleteVocabItemWithSnapshot,
   ensureInitialized,
+  getMetaValue,
   loadSettings,
   restoreDeletedVocabItem,
   saveSettings,
+  subscribeVocabMutations,
   type CaptureWordInput,
 } from './db/database';
 import { isCardDue } from './services/fsrsService';
+import {
+  enqueueMutationForUser,
+  flushPendingSyncQueue,
+  getLastCloudSyncAt,
+  migrateAndMergeOnLogin,
+  prepareSignOut,
+  pullLatestFromCloud,
+} from './services/supabaseSync';
 import { initSpeechVoices } from './services/ttsService';
 import {
   DEFAULT_APP_SETTINGS,
@@ -190,6 +205,289 @@ export default function App() {
   const allItems = useLiveQuery(() => db.vocab.toArray(), [], [] as VocabItem[]);
   const reviewLogs = useLiveQuery(() => db.reviewLogs.toArray(), [], []);
 
+  // ================= Supabase Cloud Sync State & Lifecycle =================
+  const {
+    client: supabaseClient,
+    config: supabaseConfig,
+    keyRejected: supabaseKeyRejected,
+  } = useMemo(
+    () => getSupabaseClient(settings),
+    [settings],
+  );
+
+  const [cloudUser, setCloudUser] = useState<{ id: string; email: string } | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncState['status']>('local');
+  const [cloudLastSyncAt, setCloudLastSyncAt] = useState<number | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+
+  const cloudUserId = cloudUser?.id ?? null;
+  const pendingSyncCount = useLiveQuery(
+    () => (cloudUserId ? db.syncQueue.where('userId').equals(cloudUserId).count() : Promise.resolve(0)),
+    [cloudUserId],
+    0,
+  );
+
+  const syncInFlightRef = useRef(false);
+  const bootstrappedUserRef = useRef<string | null>(null);
+  const lastPullTsRef = useRef(0);
+
+  const bootstrapUserSync = useCallback(
+    async (userId: string, showMigrationToast: boolean) => {
+      if (!supabaseClient) return;
+      if (syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
+      setCloudStatus('syncing');
+      setCloudError(null);
+      try {
+        const currentOwner = await getMetaValue<string>('cloud_session_owner');
+        if (currentOwner !== userId) {
+          const summary = await migrateAndMergeOnLogin(supabaseClient, userId);
+          setCloudLastSyncAt(Date.now());
+          setCloudStatus('synced');
+          bumpNowTick();
+          if (showMigrationToast) {
+            const parts: string[] = [];
+            if (summary.uploaded > 0) parts.push(`上传 ${summary.uploaded} 词`);
+            if (summary.downloaded > 0) parts.push(`拉取 ${summary.downloaded} 词`);
+            notify(
+              parts.length > 0
+                ? `云端同步完成：${parts.join('，')}（共 ${summary.total} 词）`
+                : `已连接云端词库（共 ${summary.total} 词）`,
+              'success',
+            );
+          }
+        } else {
+          await pullLatestFromCloud(supabaseClient, userId);
+          setCloudLastSyncAt(Date.now());
+          setCloudStatus('synced');
+          bumpNowTick();
+        }
+        lastPullTsRef.current = Date.now();
+      } catch (err) {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        setCloudStatus(offline ? 'offline' : 'error');
+        setCloudError(offline ? '当前离线，已切入本地缓存模式' : (err as Error).message || '云端同步失败');
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [supabaseClient, bumpNowTick, notify],
+  );
+
+  const syncCloudNow = useCallback(
+    async (options?: { silent?: boolean; force?: boolean }): Promise<boolean> => {
+      if (!supabaseClient || !cloudUserId) return false;
+      if (!options?.force && Date.now() - lastPullTsRef.current < 800) {
+        return true;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setCloudStatus('offline');
+        if (!options?.silent) notify('当前处于离线状态，恢复网络后将自动补同步', 'warning');
+        return false;
+      }
+      if (syncInFlightRef.current) return true;
+      syncInFlightRef.current = true;
+      setCloudStatus('syncing');
+      setCloudError(null);
+      try {
+        const res = await pullLatestFromCloud(supabaseClient, cloudUserId);
+        lastPullTsRef.current = Date.now();
+        setCloudLastSyncAt(Date.now());
+        setCloudStatus('synced');
+        if (res.changed || res.pushed > 0) {
+          bumpNowTick();
+        }
+        if (!options?.silent) {
+          notify(`云端同步完成（共 ${res.total} 词）`, 'success');
+        }
+        return true;
+      } catch (err) {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        setCloudStatus(offline ? 'offline' : 'error');
+        setCloudError((err as Error).message || '云端同步失败');
+        if (!options?.silent) {
+          notify(`同步失败：${(err as Error).message}`, 'warning');
+        }
+        return false;
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [supabaseClient, cloudUserId, bumpNowTick, notify],
+  );
+
+  // Restore persisted Supabase Auth session & listen to auth changes
+  useEffect(() => {
+    if (!ready || !supabaseClient) {
+      return;
+    }
+    let active = true;
+
+    void getLastCloudSyncAt().then((ts) => {
+      if (active && ts) setCloudLastSyncAt(ts);
+    });
+
+    const handleSession = (user: { id: string; email?: string | null } | null, notifyOnMerge: boolean) => {
+      if (!active) return;
+      if (user) {
+        setCloudUser({ id: user.id, email: user.email ?? '' });
+        if (bootstrappedUserRef.current !== user.id) {
+          bootstrappedUserRef.current = user.id;
+          void bootstrapUserSync(user.id, notifyOnMerge);
+        }
+      } else {
+        bootstrappedUserRef.current = null;
+        setCloudUser(null);
+        setCloudStatus('local');
+        setCloudError(null);
+      }
+    };
+
+    void supabaseClient.auth.getSession().then(({ data }) => {
+      handleSession(data.session?.user ?? null, false);
+    });
+
+    const { data: authSub } = supabaseClient.auth.onAuthStateChange((event, session) => {
+      handleSession(session?.user ?? null, event === 'SIGNED_IN');
+    });
+
+    return () => {
+      active = false;
+      authSub.subscription.unsubscribe();
+    };
+  }, [ready, supabaseClient, bootstrapUserSync]);
+
+  // Subscribe to all local Dexie vocab mutations -> queue & push to Supabase immediately (or hold offline)
+  useEffect(() => {
+    if (!supabaseClient || !cloudUserId) return;
+    return subscribeVocabMutations((event) => {
+      void (async () => {
+        await enqueueMutationForUser(cloudUserId, event);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setCloudStatus('offline');
+          return;
+        }
+        try {
+          setCloudStatus('syncing');
+          const res = await flushPendingSyncQueue(supabaseClient, cloudUserId);
+          setCloudLastSyncAt(Date.now());
+          setCloudStatus(res.remaining > 0 ? 'offline' : 'synced');
+          setCloudError(null);
+        } catch (err) {
+          const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          setCloudStatus(offline ? 'offline' : 'error');
+          setCloudError(offline ? '离线缓存中，联网后自动补同步' : (err as Error).message);
+        }
+      })();
+    });
+  }, [supabaseClient, cloudUserId]);
+
+  const selectTab = useCallback(
+    (nextTab: TabId) => {
+      setActiveTab(nextTab);
+      if ((nextTab === 'review' || nextTab === 'library') && supabaseClient && cloudUserId) {
+        void syncCloudNow({ silent: true, force: true });
+      }
+    },
+    [supabaseClient, cloudUserId, syncCloudNow],
+  );
+
+  // Auto-flush offline queue & pull when network comes back online or app returns to foreground
+  useEffect(() => {
+    if (!supabaseClient || !cloudUserId) return;
+    const onOnline = () => {
+      void syncCloudNow({ silent: true, force: true });
+    };
+    const onOffline = () => {
+      setCloudStatus('offline');
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncCloudNow({ silent: true });
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [supabaseClient, cloudUserId, syncCloudNow]);
+
+  const handleCloudSignIn = useCallback(
+    async (email: string, password: string) => {
+      if (!supabaseClient) throw new Error('请先配置 Supabase URL 和 Anon Key');
+      const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+      if (error) throw new Error(error.message);
+      if (data.user) {
+        setCloudUser({ id: data.user.id, email: data.user.email ?? email });
+        if (bootstrappedUserRef.current !== data.user.id) {
+          bootstrappedUserRef.current = data.user.id;
+          await bootstrapUserSync(data.user.id, true);
+        }
+      }
+    },
+    [supabaseClient, bootstrapUserSync],
+  );
+
+  const handleCloudSignUp = useCallback(
+    async (email: string, password: string): Promise<{ needsEmailConfirm: boolean }> => {
+      if (!supabaseClient) throw new Error('请先配置 Supabase URL 和 Anon Key');
+      const { data, error } = await supabaseClient.auth.signUp({ email, password });
+      if (error) throw new Error(error.message);
+      if (data.session && data.user) {
+        setCloudUser({ id: data.user.id, email: data.user.email ?? email });
+        if (bootstrappedUserRef.current !== data.user.id) {
+          bootstrappedUserRef.current = data.user.id;
+          await bootstrapUserSync(data.user.id, true);
+        }
+        return { needsEmailConfirm: false };
+      }
+      return { needsEmailConfirm: true };
+    },
+    [supabaseClient, bootstrapUserSync],
+  );
+
+  const handleCloudSignOut = useCallback(async () => {
+    if (!supabaseClient) return;
+    if (cloudUserId) {
+      await prepareSignOut(supabaseClient, cloudUserId);
+    }
+    await supabaseClient.auth.signOut();
+    bootstrappedUserRef.current = null;
+    setCloudUser(null);
+    setCloudStatus('local');
+    setCloudError(null);
+    notify('已退出云端账号，已切回本地模式', 'info');
+  }, [supabaseClient, cloudUserId, notify]);
+
+  const cloudSyncState: CloudSyncState = useMemo(
+    () => ({
+      configured: Boolean(supabaseConfig.url && supabaseConfig.anonKey),
+      configSource: supabaseConfig.source,
+      keyRejected: supabaseKeyRejected,
+      user: supabaseClient ? cloudUser : null,
+      status: supabaseClient && cloudUser ? cloudStatus : 'local',
+      pendingCount: pendingSyncCount,
+      lastSyncAt: cloudLastSyncAt,
+      errorMessage: cloudError,
+    }),
+    [
+      supabaseConfig.url,
+      supabaseConfig.anonKey,
+      supabaseConfig.source,
+      supabaseKeyRejected,
+      supabaseClient,
+      cloudUser,
+      cloudStatus,
+      pendingSyncCount,
+      cloudLastSyncAt,
+      cloudError,
+    ],
+  );
+
   const currentDetailId = detailStack[detailStack.length - 1] ?? null;
   const currentDetailItem = useMemo(
     () => (currentDetailId ? allItems.find((i) => i.id === currentDetailId) ?? null : null),
@@ -339,8 +637,8 @@ export default function App() {
     setEditingItem(null);
     setCapturePrefill(null);
     searchInputRef.current?.blur();
-    setActiveTab('review');
-  }, []);
+    selectTab('review');
+  }, [selectTab]);
 
   const searchLangCfg = LANG_CONFIG[searchLang];
   const searchInputScript = detectInputScript(searchQuery);
@@ -395,20 +693,50 @@ export default function App() {
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
-                  }
-                  aria-label="切换深浅色主题"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
-                >
-                  {settings.theme === 'dark' ? (
-                    <Sun className="h-3.5 w-3.5" />
-                  ) : (
-                    <Moon className="h-3.5 w-3.5" />
+                <div className="flex items-center gap-1.5">
+                  {cloudSyncState.user && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailStack([]);
+                        setSearchOpen(false);
+                        setActiveTab('stats');
+                      }}
+                      title={
+                        cloudSyncState.status === 'syncing'
+                          ? '正在同步云端词库'
+                          : cloudSyncState.status === 'offline' || cloudSyncState.pendingCount > 0
+                            ? `离线缓存中（待同步 ${cloudSyncState.pendingCount} 条）`
+                            : `云端已同步 · ${cloudSyncState.user.email}`
+                      }
+                      aria-label="查看云同步状态"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+                    >
+                      {cloudSyncState.status === 'syncing' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--en-accent)]" />
+                      ) : cloudSyncState.status === 'offline' || cloudSyncState.pendingCount > 0 ? (
+                        <CloudOff className="h-3.5 w-3.5 text-amber-400" />
+                      ) : (
+                        <Cloud className="h-3.5 w-3.5 text-emerald-400" />
+                      )}
+                    </button>
                   )}
-                </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+                    }
+                    aria-label="切换深浅色主题"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+                  >
+                    {settings.theme === 'dark' ? (
+                      <Sun className="h-3.5 w-3.5" />
+                    ) : (
+                      <Moon className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -621,7 +949,12 @@ export default function App() {
                   reviewLogs={reviewLogs}
                   nowTick={nowTick}
                   settings={settings}
+                  cloud={cloudSyncState}
                   onUpdateSettings={handleUpdateSettings}
+                  onCloudSignIn={handleCloudSignIn}
+                  onCloudSignUp={handleCloudSignUp}
+                  onCloudSignOut={handleCloudSignOut}
+                  onCloudSyncNow={() => syncCloudNow({ silent: false, force: true })}
                   onNotify={notify}
                 />
               )}
@@ -641,7 +974,7 @@ export default function App() {
             label="复习"
             active={activeTab === 'review'}
             badge={totalDue > 0 ? totalDue : undefined}
-            onClick={() => setActiveTab('review')}
+            onClick={() => selectTab('review')}
           />
           <TabItem
             icon={Inbox}
@@ -649,7 +982,7 @@ export default function App() {
             active={activeTab === 'inbox'}
             badge={inboxCount > 0 ? inboxCount : undefined}
             badgeTone="amber"
-            onClick={() => setActiveTab('inbox')}
+            onClick={() => selectTab('inbox')}
           />
 
           {/* Center Monochrome High-Contrast Omni-Search / Quick Capture Trigger */}
@@ -672,13 +1005,13 @@ export default function App() {
             icon={BookOpen}
             label="词库"
             active={activeTab === 'library'}
-            onClick={() => setActiveTab('library')}
+            onClick={() => selectTab('library')}
           />
           <TabItem
             icon={BarChart3}
             label="统计"
             active={activeTab === 'stats'}
-            onClick={() => setActiveTab('stats')}
+            onClick={() => selectTab('stats')}
           />
         </nav>
       </div>

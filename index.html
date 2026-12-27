@@ -24,6 +24,15 @@
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
 
     <script>
+      // =========================================================================
+      // TriLex Supabase 云同步配置（请填入你的项目 URL 和 anon public key）
+      // ⚠️ 安全提示：切勿将 service_role key 填入前端代码，仅使用 anon key + RLS！
+      // =========================================================================
+      window.TRILEX_SUPABASE_URL = '';
+      window.TRILEX_SUPABASE_ANON_KEY = '';
+    </script>
+
+    <script>
       (function () {
         try {
           var saved = localStorage.getItem('trilex-theme');

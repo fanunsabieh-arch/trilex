@@ -29,13 +29,19 @@ import { getVoiceDiagnostics, speakText, type VoiceDiagnostic } from '../../serv
 import type { AppSettings, Lang, ReviewLogEntry, VocabItem } from '../../types/vocab';
 import { getLocalDayKey, LANG_CONFIG, LANG_ORDER } from '../../utils/langUtils';
 import { LangBadge } from '../shared/LangBadge';
+import { CloudSyncCard, type CloudSyncState } from './CloudSyncCard';
 
 interface StatsSettingsViewProps {
   allItems: VocabItem[];
   reviewLogs: ReviewLogEntry[];
   nowTick: number;
   settings: AppSettings;
+  cloud: CloudSyncState;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onCloudSignIn: (email: string, password: string) => Promise<void>;
+  onCloudSignUp: (email: string, password: string) => Promise<{ needsEmailConfirm: boolean }>;
+  onCloudSignOut: () => Promise<void>;
+  onCloudSyncNow: () => Promise<boolean>;
   onNotify: (text: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -57,7 +63,12 @@ export function StatsSettingsView({
   reviewLogs,
   nowTick,
   settings,
+  cloud,
   onUpdateSettings,
+  onCloudSignIn,
+  onCloudSignUp,
+  onCloudSignOut,
+  onCloudSyncNow,
   onNotify,
 }: StatsSettingsViewProps) {
   const [voices, setVoices] = useState<VoiceDiagnostic[]>(() => getVoiceDiagnostics());
@@ -157,6 +168,12 @@ export function StatsSettingsView({
 
   const handleExportJson = async () => {
     try {
+      // In cloud mode, pull latest cloud rows first so the exported backup always reflects cloud truth
+      let exportedFromCloud = false;
+      if (cloud.user) {
+        exportedFromCloud = await onCloudSyncNow();
+      }
+
       const payload = await exportBackupPayload();
       const json = JSON.stringify(payload, null, 2);
       const filename = `trilex-backup-${getLocalDayKey()}.json`;
@@ -170,7 +187,10 @@ export function StatsSettingsView({
           title: 'TriLex 三语生词本备份',
         });
         recordBackupSuccess(payload.vocab.length);
-        onNotify('已唤起系统分享保存备份文件', 'success');
+        onNotify(
+          exportedFromCloud ? '已同步云端并唤起系统分享保存备份' : '已唤起系统分享保存备份文件',
+          'success',
+        );
         return;
       }
 
@@ -183,7 +203,12 @@ export function StatsSettingsView({
       a.remove();
       URL.revokeObjectURL(url);
       recordBackupSuccess(payload.vocab.length);
-      onNotify(`已导出 ${payload.vocab.length} 个词条备份`, 'success');
+      onNotify(
+        exportedFromCloud
+          ? `已导出云端最新 ${payload.vocab.length} 个词条备份`
+          : `已导出 ${payload.vocab.length} 个词条备份`,
+        'success',
+      );
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
       onNotify('导出失败，请重试', 'warning');
@@ -226,7 +251,9 @@ export function StatsSettingsView({
         <div className="min-w-0">
           <h1 className="font-zh text-lg font-bold text-[var(--text-primary)]">统计与设置</h1>
           <p className="font-zh text-xs text-[var(--text-secondary)]">
-            本地 IndexedDB 离线存储 · FSRS-6 驱动
+            {cloud.user
+              ? 'Supabase 云同步 + 本地离线缓存 · FSRS-6 驱动'
+              : '本地 IndexedDB 离线存储 · FSRS-6 驱动'}
           </p>
         </div>
         <button
@@ -249,6 +276,17 @@ export function StatsSettingsView({
           )}
         </button>
       </div>
+
+      {/* Supabase Cloud Sync & Account Card */}
+      <CloudSyncCard
+        cloud={cloud}
+        settings={settings}
+        onUpdateSettings={onUpdateSettings}
+        onSignIn={onCloudSignIn}
+        onSignUp={onCloudSignUp}
+        onSignOut={onCloudSignOut}
+        onSyncNow={onCloudSyncNow}
+      />
 
       {/* 14-Day Activity Card */}
       <div className="rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">

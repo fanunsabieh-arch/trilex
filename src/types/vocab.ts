@@ -85,6 +85,9 @@ export interface AppSettings {
   // Backup tracking for gentle periodic backup visual reminder
   lastBackupAt?: number;
   lastBackupVocabCount?: number;
+  // Optional Supabase cloud sync overrides (only anon/publishable key, never service_role)
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {

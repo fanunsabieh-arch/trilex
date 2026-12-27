@@ -27,11 +27,51 @@ export interface DictCacheRecord {
   payload: unknown;
 }
 
+export interface SyncQueueRecord {
+  key: string; // `${userId}::${lang}::${normalizedWord}`
+  userId: string;
+  op: 'upsert' | 'delete';
+  lang: Lang;
+  word: string;
+  item?: VocabItem;
+  updatedAt: number;
+}
+
+export type VocabMutationEvent =
+  | { type: 'upsert'; items: VocabItem[] }
+  | { type: 'delete'; entries: Array<{ lang: Lang; word: string; updatedAt: number }> }
+  | {
+      type: 'replaceAll';
+      items: VocabItem[];
+      removed: Array<{ lang: Lang; word: string; updatedAt: number }>;
+    };
+
+type VocabMutationListener = (event: VocabMutationEvent) => void;
+const mutationListeners = new Set<VocabMutationListener>();
+
+export function subscribeVocabMutations(listener: VocabMutationListener): () => void {
+  mutationListeners.add(listener);
+  return () => {
+    mutationListeners.delete(listener);
+  };
+}
+
+function emitVocabMutation(event: VocabMutationEvent): void {
+  for (const listener of mutationListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Never let sync listeners break local DB writes
+    }
+  }
+}
+
 class TriLexDB extends Dexie {
   vocab!: Table<VocabItem, string>;
   reviewLogs!: Table<ReviewLogEntry, number>;
   meta!: Table<MetaRecord, string>;
   dictCache!: Table<DictCacheRecord, string>;
+  syncQueue!: Table<SyncQueueRecord, string>;
 
   constructor() {
     super('TriLexDB');
@@ -46,10 +86,39 @@ class TriLexDB extends Dexie {
       meta: 'key',
       dictCache: 'key, cachedAt',
     });
+    this.version(3).stores({
+      vocab: 'id, lang, status, term, encounterCount, createdAt, updatedAt, fsrs.due, *tags, *linkedIds',
+      reviewLogs: '++id, vocabId, lang, rating, reviewedAt, dayKey',
+      meta: 'key',
+      dictCache: 'key, cachedAt',
+      syncQueue: 'key, userId, updatedAt',
+    });
   }
 }
 
 export const db = new TriLexDB();
+
+export async function getMetaValue<T>(key: string): Promise<T | undefined> {
+  const rec = await db.meta.get(key);
+  return rec ? (rec.value as T) : undefined;
+}
+
+export async function setMetaValue(key: string, value: unknown): Promise<void> {
+  await db.meta.put({ key, value });
+}
+
+/**
+ * Replace local vocab cache from a cloud pull/merge without re-emitting local mutation events.
+ */
+export async function applyCloudSnapshotToLocal(items: VocabItem[]): Promise<void> {
+  await db.transaction('rw', db.vocab, db.meta, async () => {
+    await db.vocab.clear();
+    if (items.length > 0) {
+      await db.vocab.bulkPut(items);
+    }
+    await db.meta.put({ key: 'seeded_v1', value: true });
+  });
+}
 
 export function createId(prefix: string = 'w'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -85,19 +154,34 @@ export async function ensureInitialized(): Promise<void> {
 }
 
 export async function resetDemoData(): Promise<void> {
+  const now = Date.now();
+  const prevItems = await db.vocab.toArray();
+  const nextSeeds = createSeedVocabItems();
   await db.transaction('rw', db.vocab, db.reviewLogs, db.meta, async () => {
     await db.vocab.clear();
     await db.reviewLogs.clear();
-    await db.vocab.bulkPut(createSeedVocabItems());
+    await db.vocab.bulkPut(nextSeeds);
     await db.meta.put({ key: 'seeded_v1', value: true });
   });
+  const nextKeys = new Set(nextSeeds.map((i) => `${i.lang}::${normalizeTerm(i.term, i.lang)}`));
+  const removed = prevItems
+    .filter((i) => !nextKeys.has(`${i.lang}::${normalizeTerm(i.term, i.lang)}`))
+    .map((i) => ({ lang: i.lang, word: i.term.trim(), updatedAt: now }));
+  emitVocabMutation({ type: 'replaceAll', items: nextSeeds, removed });
 }
 
 export async function clearAllVocabData(): Promise<void> {
+  const now = Date.now();
+  const prevItems = await db.vocab.toArray();
   await db.transaction('rw', db.vocab, db.reviewLogs, db.meta, async () => {
     await db.vocab.clear();
     await db.reviewLogs.clear();
     await db.meta.put({ key: 'seeded_v1', value: true });
+  });
+  emitVocabMutation({
+    type: 'replaceAll',
+    items: [],
+    removed: prevItems.map((i) => ({ lang: i.lang, word: i.term.trim(), updatedAt: now })),
   });
 }
 
@@ -210,11 +294,18 @@ export async function captureWord(input: CaptureWordInput): Promise<CaptureResul
       updatedAt: now,
     };
 
+    let affectedPeers: VocabItem[] = [];
     await db.transaction('rw', db.vocab, async () => {
       await db.vocab.put(updated);
-      await syncBidirectionalLinksInTx(updated.id, existing.linkedIds, updated.linkedIds, now);
+      affectedPeers = await syncBidirectionalLinksInTx(
+        updated.id,
+        existing.linkedIds,
+        updated.linkedIds,
+        now,
+      );
     });
 
+    emitVocabMutation({ type: 'upsert', items: [updated, ...affectedPeers] });
     return { item: updated, wasDuplicate: true };
   }
 
@@ -237,11 +328,13 @@ export async function captureWord(input: CaptureWordInput): Promise<CaptureResul
     updatedAt: now,
   };
 
+  let affectedPeers: VocabItem[] = [];
   await db.transaction('rw', db.vocab, async () => {
     await db.vocab.add(item);
-    await syncBidirectionalLinksInTx(item.id, [], validLinkedIds, now);
+    affectedPeers = await syncBidirectionalLinksInTx(item.id, [], validLinkedIds, now);
   });
 
+  emitVocabMutation({ type: 'upsert', items: [item, ...affectedPeers] });
   return { item, wasDuplicate: false };
 }
 
@@ -250,32 +343,41 @@ async function syncBidirectionalLinksInTx(
   prevLinks: string[],
   nextLinks: string[],
   now: number,
-): Promise<void> {
+): Promise<VocabItem[]> {
   const prevSet = new Set(prevLinks);
   const nextSet = new Set(nextLinks);
 
   const added = nextLinks.filter((id) => !prevSet.has(id) && id !== selfId);
   const removed = prevLinks.filter((id) => !nextSet.has(id) && id !== selfId);
+  const affected: VocabItem[] = [];
 
   for (const targetId of added) {
     const other = await db.vocab.get(targetId);
     if (other && !other.linkedIds.includes(selfId)) {
-      await db.vocab.update(targetId, {
+      const nextOther: VocabItem = {
+        ...other,
         linkedIds: [...other.linkedIds, selfId],
         updatedAt: now,
-      });
+      };
+      await db.vocab.put(nextOther);
+      affected.push(nextOther);
     }
   }
 
   for (const targetId of removed) {
     const other = await db.vocab.get(targetId);
     if (other && other.linkedIds.includes(selfId)) {
-      await db.vocab.update(targetId, {
+      const nextOther: VocabItem = {
+        ...other,
         linkedIds: other.linkedIds.filter((id) => id !== selfId),
         updatedAt: now,
-      });
+      };
+      await db.vocab.put(nextOther);
+      affected.push(nextOther);
     }
   }
+
+  return affected;
 }
 
 export async function updateVocabItem(
@@ -283,17 +385,15 @@ export async function updateVocabItem(
   patch: Partial<Omit<VocabItem, 'id' | 'createdAt'>>,
 ): Promise<VocabItem | undefined> {
   const now = Date.now();
-  let updatedItem: VocabItem | undefined;
-
-  await db.transaction('rw', db.vocab, async () => {
+  const txResult = await db.transaction('rw', db.vocab, async () => {
     const current = await db.vocab.get(id);
-    if (!current) return;
+    if (!current) return null;
 
     const nextLinkedIds = patch.linkedIds
       ? Array.from(new Set(patch.linkedIds.filter((lid) => lid !== id)))
       : current.linkedIds;
 
-    updatedItem = {
+    const updatedItem: VocabItem = {
       ...current,
       ...patch,
       linkedIds: nextLinkedIds,
@@ -302,18 +402,41 @@ export async function updateVocabItem(
 
     await db.vocab.put(updatedItem);
 
-    if (patch.linkedIds) {
-      await syncBidirectionalLinksInTx(id, current.linkedIds, nextLinkedIds, now);
-    }
+    const affectedPeers = patch.linkedIds
+      ? await syncBidirectionalLinksInTx(id, current.linkedIds, nextLinkedIds, now)
+      : [];
+
+    return {
+      updatedItem,
+      prevLang: current.lang,
+      prevTerm: current.term,
+      affectedPeers,
+    };
   });
 
-  return updatedItem;
+  if (txResult) {
+    const { updatedItem, prevLang, prevTerm, affectedPeers } = txResult;
+    if (
+      prevLang !== updatedItem.lang ||
+      normalizeTerm(prevTerm, prevLang) !== normalizeTerm(updatedItem.term, updatedItem.lang)
+    ) {
+      emitVocabMutation({
+        type: 'delete',
+        entries: [{ lang: prevLang, word: prevTerm.trim(), updatedAt: now }],
+      });
+    }
+    emitVocabMutation({ type: 'upsert', items: [updatedItem, ...affectedPeers] });
+    return updatedItem;
+  }
+
+  return undefined;
 }
 
 export async function toggleBidirectionalLink(idA: string, idB: string): Promise<boolean> {
   if (idA === idB) return false;
   const now = Date.now();
   let isNowLinked = false;
+  let updatedPair: VocabItem[] = [];
 
   await db.transaction('rw', db.vocab, async () => {
     const a = await db.vocab.get(idA);
@@ -322,27 +445,41 @@ export async function toggleBidirectionalLink(idA: string, idB: string): Promise
 
     const alreadyLinked = a.linkedIds.includes(idB);
     if (alreadyLinked) {
-      await db.vocab.update(idA, {
+      const nextA: VocabItem = {
+        ...a,
         linkedIds: a.linkedIds.filter((x) => x !== idB),
         updatedAt: now,
-      });
-      await db.vocab.update(idB, {
+      };
+      const nextB: VocabItem = {
+        ...b,
         linkedIds: b.linkedIds.filter((x) => x !== idA),
         updatedAt: now,
-      });
+      };
+      await db.vocab.put(nextA);
+      await db.vocab.put(nextB);
+      updatedPair = [nextA, nextB];
       isNowLinked = false;
     } else {
-      await db.vocab.update(idA, {
+      const nextA: VocabItem = {
+        ...a,
         linkedIds: Array.from(new Set([...a.linkedIds, idB])),
         updatedAt: now,
-      });
-      await db.vocab.update(idB, {
+      };
+      const nextB: VocabItem = {
+        ...b,
         linkedIds: Array.from(new Set([...b.linkedIds, idA])),
         updatedAt: now,
-      });
+      };
+      await db.vocab.put(nextA);
+      await db.vocab.put(nextB);
+      updatedPair = [nextA, nextB];
       isNowLinked = true;
     }
   });
+
+  if (updatedPair.length > 0) {
+    emitVocabMutation({ type: 'upsert', items: updatedPair });
+  }
 
   return isNowLinked;
 }
@@ -358,11 +495,14 @@ export async function setVocabStatus(id: string, status: WordStatus): Promise<vo
       ? { ...current.fsrs, due: Math.min(current.fsrs.due, now) }
       : current.fsrs;
 
-  await db.vocab.update(id, {
+  const updated: VocabItem = {
+    ...current,
     status,
     fsrs: nextFsrs,
     updatedAt: now,
-  });
+  };
+  await db.vocab.put(updated);
+  emitVocabMutation({ type: 'upsert', items: [updated] });
 }
 
 export async function bumpEncounterAndAddContext(
@@ -397,6 +537,7 @@ export async function bumpEncounterAndAddContext(
     updatedAt: now,
   };
   await db.vocab.put(updated);
+  emitVocabMutation({ type: 'upsert', items: [updated] });
   return updated;
 }
 
@@ -439,16 +580,18 @@ export async function promoteAllInbox(lang?: Lang): Promise<number> {
   const targets = lang ? items.filter((i) => i.lang === lang) : items;
   if (targets.length === 0) return 0;
 
+  const updatedList: VocabItem[] = targets.map((item) => ({
+    ...item,
+    status: 'active',
+    fsrs: item.fsrs.reps === 0 ? { ...item.fsrs, due: Math.min(item.fsrs.due, now) } : item.fsrs,
+    updatedAt: now,
+  }));
+
   await db.transaction('rw', db.vocab, async () => {
-    for (const item of targets) {
-      await db.vocab.update(item.id, {
-        status: 'active',
-        fsrs: item.fsrs.reps === 0 ? { ...item.fsrs, due: Math.min(item.fsrs.due, now) } : item.fsrs,
-        updatedAt: now,
-      });
-    }
+    await db.vocab.bulkPut(updatedList);
   });
-  return targets.length;
+  emitVocabMutation({ type: 'upsert', items: updatedList });
+  return updatedList.length;
 }
 
 export interface DeletedVocabSnapshot {
@@ -457,17 +600,30 @@ export interface DeletedVocabSnapshot {
 
 export async function deleteVocabItem(id: string): Promise<void> {
   const now = Date.now();
+  let deletedTarget: VocabItem | undefined;
+  let affectedPeers: VocabItem[] = [];
   await db.transaction('rw', db.vocab, async () => {
     const target = await db.vocab.get(id);
     if (!target) return;
-    await syncBidirectionalLinksInTx(id, target.linkedIds, [], now);
+    deletedTarget = target;
+    affectedPeers = await syncBidirectionalLinksInTx(id, target.linkedIds, [], now);
     await db.vocab.delete(id);
   });
+  if (deletedTarget) {
+    emitVocabMutation({
+      type: 'delete',
+      entries: [{ lang: deletedTarget.lang, word: deletedTarget.term.trim(), updatedAt: now }],
+    });
+    if (affectedPeers.length > 0) {
+      emitVocabMutation({ type: 'upsert', items: affectedPeers });
+    }
+  }
 }
 
 export async function deleteVocabItemWithSnapshot(id: string): Promise<DeletedVocabSnapshot | null> {
   const now = Date.now();
   let snapshot: DeletedVocabSnapshot | null = null;
+  let affectedPeers: VocabItem[] = [];
   await db.transaction('rw', db.vocab, async () => {
     const target = await db.vocab.get(id);
     if (!target) return;
@@ -481,14 +637,26 @@ export async function deleteVocabItemWithSnapshot(id: string): Promise<DeletedVo
         fsrs: { ...target.fsrs },
       },
     };
-    await syncBidirectionalLinksInTx(id, target.linkedIds, [], now);
+    affectedPeers = await syncBidirectionalLinksInTx(id, target.linkedIds, [], now);
     await db.vocab.delete(id);
   });
+  if (snapshot) {
+    const snap = snapshot as DeletedVocabSnapshot;
+    emitVocabMutation({
+      type: 'delete',
+      entries: [{ lang: snap.item.lang, word: snap.item.term.trim(), updatedAt: now }],
+    });
+    if (affectedPeers.length > 0) {
+      emitVocabMutation({ type: 'upsert', items: affectedPeers });
+    }
+  }
   return snapshot;
 }
 
 export async function restoreDeletedVocabItem(snapshot: DeletedVocabSnapshot): Promise<void> {
   const now = Date.now();
+  let restoredItem: VocabItem | null = null;
+  let affectedPeers: VocabItem[] = [];
   await db.transaction('rw', db.vocab, async () => {
     // Only re-link peers that still exist in the vault
     const validLinkedIds: string[] = [];
@@ -498,16 +666,20 @@ export async function restoreDeletedVocabItem(snapshot: DeletedVocabSnapshot): P
       if (peer) validLinkedIds.push(lid);
     }
 
-    const restoredItem: VocabItem = {
+    restoredItem = {
       ...snapshot.item,
       linkedIds: validLinkedIds,
+      updatedAt: now,
     };
 
     await db.vocab.put(restoredItem);
     if (validLinkedIds.length > 0) {
-      await syncBidirectionalLinksInTx(restoredItem.id, [], validLinkedIds, now);
+      affectedPeers = await syncBidirectionalLinksInTx(restoredItem.id, [], validLinkedIds, now);
     }
   });
+  if (restoredItem) {
+    emitVocabMutation({ type: 'upsert', items: [restoredItem, ...affectedPeers] });
+  }
 }
 
 export interface ReviewUndoSnapshot {
@@ -524,11 +696,13 @@ export async function commitReview(
   nowMs: number = Date.now(),
 ): Promise<ReviewUndoSnapshot> {
   let logId = 0;
+  const updatedItem: VocabItem = {
+    ...item,
+    fsrs: nextFsrs,
+    updatedAt: nowMs,
+  };
   await db.transaction('rw', db.vocab, db.reviewLogs, async () => {
-    await db.vocab.update(item.id, {
-      fsrs: nextFsrs,
-      updatedAt: nowMs,
-    });
+    await db.vocab.put(updatedItem);
     logId = await db.reviewLogs.add({
       vocabId: item.id,
       lang: item.lang,
@@ -538,6 +712,7 @@ export async function commitReview(
     });
   });
 
+  emitVocabMutation({ type: 'upsert', items: [updatedItem] });
   return {
     vocabId: item.id,
     previousFsrs: { ...item.fsrs },
@@ -547,15 +722,26 @@ export async function commitReview(
 }
 
 export async function undoLastReview(snapshot: ReviewUndoSnapshot): Promise<void> {
+  const now = Date.now();
+  let restored: VocabItem | undefined;
   await db.transaction('rw', db.vocab, db.reviewLogs, async () => {
-    await db.vocab.update(snapshot.vocabId, {
-      fsrs: snapshot.previousFsrs,
-      updatedAt: snapshot.previousUpdatedAt,
-    });
+    const cur = await db.vocab.get(snapshot.vocabId);
+    if (cur) {
+      restored = {
+        ...cur,
+        fsrs: snapshot.previousFsrs,
+        // Use strictly advancing timestamp so cloud LWW accepts the undo immediately
+        updatedAt: Math.max(now, cur.updatedAt + 1),
+      };
+      await db.vocab.put(restored);
+    }
     if (snapshot.logId) {
       await db.reviewLogs.delete(snapshot.logId);
     }
   });
+  if (restored) {
+    emitVocabMutation({ type: 'upsert', items: [restored] });
+  }
 }
 
 export interface BackupPayload {
@@ -612,6 +798,9 @@ export async function importBackupPayload(
       )
     : [];
 
+  const now = Date.now();
+  const prevItems = mode === 'replace' ? await db.vocab.toArray() : [];
+
   await db.transaction('rw', db.vocab, db.reviewLogs, db.meta, async () => {
     if (mode === 'replace') {
       await db.vocab.clear();
@@ -636,6 +825,16 @@ export async function importBackupPayload(
     }
     await db.meta.put({ key: 'seeded_v1', value: true });
   });
+
+  if (mode === 'replace') {
+    const nextKeys = new Set(validVocab.map((i) => `${i.lang}::${normalizeTerm(i.term, i.lang)}`));
+    const removed = prevItems
+      .filter((i) => !nextKeys.has(`${i.lang}::${normalizeTerm(i.term, i.lang)}`))
+      .map((i) => ({ lang: i.lang, word: i.term.trim(), updatedAt: now }));
+    emitVocabMutation({ type: 'replaceAll', items: validVocab, removed });
+  } else if (validVocab.length > 0) {
+    emitVocabMutation({ type: 'upsert', items: validVocab });
+  }
 
   return { vocabCount: validVocab.length, logCount: validLogs.length };
 }
