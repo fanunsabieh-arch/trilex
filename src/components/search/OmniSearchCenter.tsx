@@ -1,11 +1,13 @@
 import {
   AlertCircle,
+  ArrowLeftRight,
   BookMarked,
   Check,
   Database,
   ExternalLink,
   Flame,
   Inbox,
+  Languages,
   Layers,
   Loader2,
   Pencil,
@@ -29,9 +31,12 @@ import {
   lookupOnlineDictionary,
   lookupWithAi,
   playDictionaryAudio,
+  translateZhWithAi,
+  type LookupDirection,
   type LookupResponse,
   type LookupResult,
   type TextBreakdownResult,
+  type ZhTranslateAiResult,
 } from '../../services/dictionary';
 import { speakText } from '../../services/ttsService';
 import type {
@@ -44,9 +49,11 @@ import type {
   WordStatus,
 } from '../../types/vocab';
 import {
+  detectInputScript,
   EN_REGISTER_LABELS,
   LANG_CONFIG,
   LANG_ORDER,
+  looksClearlyChinese,
   normalizeTerm,
 } from '../../utils/langUtils';
 import { LangBadge } from '../shared/LangBadge';
@@ -92,6 +99,21 @@ export function OmniSearchCenter({
 }: OmniSearchCenterProps) {
   const trimmedQuery = query.trim();
 
+  // Optional user override for Hanzi/Kanji direction when target lang is Japanese
+  const [jaDirOverride, setJaDirOverride] = useState<{
+    query: string;
+    dir: LookupDirection;
+  } | null>(null);
+
+  const inputScript = detectInputScript(trimmedQuery);
+  const activeJaOverride = jaDirOverride?.query === trimmedQuery ? jaDirOverride.dir : null;
+  const requestedDirection: LookupDirection | 'auto' =
+    inputScript === 'hanzi'
+      ? lang === 'en' || lang === 'ko'
+        ? 'zh-to-foreign'
+        : activeJaOverride ?? 'auto'
+      : 'foreign-to-zh';
+
   // Online lookup state
   const [lookupState, setLookupState] = useState<{
     loading: boolean;
@@ -99,16 +121,37 @@ export function OmniSearchCenter({
     error: string | null;
   }>({ loading: false, response: null, error: null });
 
-  // AI deep parse & sentence breakdown state
+  const effectiveDirection: LookupDirection =
+    requestedDirection === 'zh-to-foreign'
+      ? 'zh-to-foreign'
+      : requestedDirection === 'foreign-to-zh'
+        ? 'foreign-to-zh'
+        : lookupState.response?.query === trimmedQuery && lookupState.response?.lang === lang
+          ? lookupState.response.direction
+          : looksClearlyChinese(trimmedQuery)
+            ? 'zh-to-foreign'
+            : 'foreign-to-zh';
+  const isReverseZh = effectiveDirection === 'zh-to-foreign';
+
+  // AI deep parse, sentence breakdown & ZH->Foreign idiomatic translation state (always manual trigger)
   const [aiState, setAiState] = useState<{
     loading: boolean;
-    mode: 'single' | 'breakdown' | null;
+    mode: 'single' | 'breakdown' | 'zh-translate' | null;
     result: LookupResult | null;
     breakdown: TextBreakdownResult | null;
+    zhTranslate: ZhTranslateAiResult | null;
     error: string | null;
     needsConfig: boolean;
-  }>({ loading: false, mode: null, result: null, breakdown: null, error: null, needsConfig: false });
-  const [bulkSavingBreakdown, setBulkSavingBreakdown] = useState(false);
+  }>({
+    loading: false,
+    mode: null,
+    result: null,
+    breakdown: null,
+    zhTranslate: null,
+    error: null,
+    needsConfig: false,
+  });
+  const [bulkSavingAi, setBulkSavingAi] = useState(false);
 
   // Per-card quick context inputs and saved status
   const [encounterContext, setEncounterContext] = useState('');
@@ -163,6 +206,9 @@ export function OmniSearchCenter({
       }
     }
 
+    // Prioritize matches in the currently selected target language (especially helpful for ZH -> Foreign meaning hits)
+    related.sort((a, b) => Number(b.lang === lang) - Number(a.lang === lang));
+
     return { exactMatch: exact, relatedMatches: related.slice(0, 4) };
   }, [trimmedQuery, lang, allItems]);
 
@@ -198,7 +244,12 @@ export function OmniSearchCenter({
     const timer = window.setTimeout(async () => {
       setLookupState((prev) => ({
         loading: true,
-        response: prev.response?.query === trimmedQuery && prev.response?.lang === lang ? prev.response : null,
+        response:
+          prev.response?.query === trimmedQuery &&
+          prev.response?.lang === lang &&
+          (requestedDirection === 'auto' || prev.response?.direction === requestedDirection)
+            ? prev.response
+            : null,
         error: null,
       }));
       setAiState({
@@ -206,6 +257,7 @@ export function OmniSearchCenter({
         mode: null,
         result: null,
         breakdown: null,
+        zhTranslate: null,
         error: null,
         needsConfig: false,
       });
@@ -214,6 +266,7 @@ export function OmniSearchCenter({
         const res = await lookupOnlineDictionary(trimmedQuery, lang, {
           krdictApiKey: settings.krdictApiKey,
           dictProxyBaseUrl: settings.dictProxyBaseUrl,
+          direction: requestedDirection,
         });
         if (requestIdRef.current !== reqId) return;
         setLookupState({ loading: false, response: res, error: null });
@@ -228,7 +281,7 @@ export function OmniSearchCenter({
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [trimmedQuery, lang, submitCounter, settings.krdictApiKey, settings.dictProxyBaseUrl]);
+  }, [trimmedQuery, lang, requestedDirection, submitCounter, settings.krdictApiKey, settings.dictProxyBaseUrl]);
 
   const handleForceRefresh = async () => {
     if (!trimmedQuery) return;
@@ -238,6 +291,7 @@ export function OmniSearchCenter({
       const res = await lookupOnlineDictionary(trimmedQuery, lang, {
         krdictApiKey: settings.krdictApiKey,
         dictProxyBaseUrl: settings.dictProxyBaseUrl,
+        direction: requestedDirection,
         bypassCache: true,
       });
       if (requestIdRef.current !== reqId) return;
@@ -256,6 +310,7 @@ export function OmniSearchCenter({
         mode: 'single',
         result: null,
         breakdown: null,
+        zhTranslate: null,
         error: null,
         needsConfig: true,
       });
@@ -266,6 +321,7 @@ export function OmniSearchCenter({
       mode: 'single',
       result: null,
       breakdown: null,
+      zhTranslate: null,
       error: null,
       needsConfig: false,
     });
@@ -276,6 +332,7 @@ export function OmniSearchCenter({
         mode: 'single',
         result,
         breakdown: null,
+        zhTranslate: null,
         error: null,
         needsConfig: false,
       });
@@ -285,6 +342,7 @@ export function OmniSearchCenter({
         mode: 'single',
         result: null,
         breakdown: null,
+        zhTranslate: null,
         error: (err as Error).message || 'AI 解析失败',
         needsConfig: false,
       });
@@ -299,6 +357,7 @@ export function OmniSearchCenter({
         mode: 'breakdown',
         result: null,
         breakdown: null,
+        zhTranslate: null,
         error: null,
         needsConfig: true,
       });
@@ -309,6 +368,7 @@ export function OmniSearchCenter({
       mode: 'breakdown',
       result: null,
       breakdown: null,
+      zhTranslate: null,
       error: null,
       needsConfig: false,
     });
@@ -322,6 +382,7 @@ export function OmniSearchCenter({
         mode: 'breakdown',
         result: null,
         breakdown,
+        zhTranslate: null,
         error: null,
         needsConfig: false,
       });
@@ -331,20 +392,68 @@ export function OmniSearchCenter({
         mode: 'breakdown',
         result: null,
         breakdown: null,
+        zhTranslate: null,
         error: (err as Error).message || '整句拆解失败',
         needsConfig: false,
       });
     }
   };
 
-  const handleSaveAllBreakdown = async () => {
-    if (!aiState.breakdown || aiState.breakdown.items.length === 0) return;
-    setBulkSavingBreakdown(true);
+  const handleAiZhTranslate = async () => {
+    if (!trimmedQuery) return;
+    if (!settings.aiApiKey?.trim()) {
+      setAiState({
+        loading: false,
+        mode: 'zh-translate',
+        result: null,
+        breakdown: null,
+        zhTranslate: null,
+        error: null,
+        needsConfig: true,
+      });
+      return;
+    }
+    setAiState({
+      loading: true,
+      mode: 'zh-translate',
+      result: null,
+      breakdown: null,
+      zhTranslate: null,
+      error: null,
+      needsConfig: false,
+    });
+    try {
+      const zhTranslate = await translateZhWithAi(trimmedQuery, lang, settings);
+      setAiState({
+        loading: false,
+        mode: 'zh-translate',
+        result: null,
+        breakdown: null,
+        zhTranslate,
+        error: null,
+        needsConfig: false,
+      });
+    } catch (err) {
+      setAiState({
+        loading: false,
+        mode: 'zh-translate',
+        result: null,
+        breakdown: null,
+        zhTranslate: null,
+        error: (err as Error).message || 'AI 地道译词失败',
+        needsConfig: false,
+      });
+    }
+  };
+
+  const handleSaveAllAiItems = async (items: LookupResult[], defaultTag: string) => {
+    if (items.length === 0) return;
+    setBulkSavingAi(true);
     let savedNew = 0;
     let bumped = 0;
     try {
       const updatedMap: Record<string, 'inbox' | 'active'> = {};
-      for (const item of aiState.breakdown.items) {
+      for (const item of items) {
         if (savedCardMap[item.id]) continue;
         const ex = item.examples[0];
         const res = await captureWord({
@@ -356,7 +465,7 @@ export function OmniSearchCenter({
           context: ex
             ? { sentence: ex.sentence, translation: ex.translation, source: ex.source }
             : undefined,
-          tags: ['原句拆解'],
+          tags: [defaultTag],
         });
         updatedMap[item.id] = 'inbox';
         if (res.wasDuplicate) bumped += 1;
@@ -367,11 +476,11 @@ export function OmniSearchCenter({
       onNotify(
         bumped > 0
           ? `已批量收入 ${savedNew} 词至收件箱，${bumped} 个已有词遭遇 +1`
-          : `已将 ${savedNew} 个拆解表达全部收入收件箱`,
+          : `已将 ${savedNew} 个推荐表达全部收入收件箱`,
         'success',
       );
     } finally {
-      setBulkSavingBreakdown(false);
+      setBulkSavingAi(false);
     }
   };
 
@@ -410,7 +519,9 @@ export function OmniSearchCenter({
           }
         : undefined;
 
-    const tags = (result.badges ?? []).filter((b) => b !== 'AI 深度解析').slice(0, 3);
+    const tags = (result.badges ?? [])
+      .filter((b) => !b.startsWith('AI') && !b.includes('→'))
+      .slice(0, 3);
 
     const saved = await captureWord({
       lang: result.lang,
@@ -449,7 +560,9 @@ export function OmniSearchCenter({
         : ex
           ? { sentence: ex.sentence, translation: ex.translation, source: ex.source }
           : undefined,
-      tags: (result.badges ?? []).filter((b) => b !== 'AI 深度解析').slice(0, 3),
+      tags: (result.badges ?? [])
+        .filter((b) => !b.startsWith('AI') && !b.includes('→'))
+        .slice(0, 3),
     });
   };
 
@@ -466,7 +579,9 @@ export function OmniSearchCenter({
   };
 
   const cfg = LANG_CONFIG[lang];
-  const externalLinks = trimmedQuery ? getExternalDictLinks(lang, trimmedQuery) : [];
+  const externalLinks = trimmedQuery
+    ? getExternalDictLinks(lang, trimmedQuery, effectiveDirection)
+    : [];
 
   const onlineResults = useMemo(
     () => lookupState.response?.results ?? [],
@@ -484,13 +599,16 @@ export function OmniSearchCenter({
 
   const displayedResults = useMemo(() => {
     const list: LookupResult[] = [];
+    if (aiState.zhTranslate?.items) {
+      for (const item of aiState.zhTranslate.items) list.push(item);
+    }
     if (aiState.breakdown?.items) {
       for (const item of aiState.breakdown.items) list.push(item);
     }
     if (aiState.result) list.push(aiState.result);
     for (const r of onlineResults) list.push(r);
     return list;
-  }, [aiState.breakdown, aiState.result, onlineResults]);
+  }, [aiState.zhTranslate, aiState.breakdown, aiState.result, onlineResults]);
 
   const looksLikeSentence =
     trimmedQuery.length >= 10 ||
@@ -504,39 +622,85 @@ export function OmniSearchCenter({
     >
       <div className="scroll-touch flex-1 overflow-y-auto overscroll-y-contain">
         <div className="mx-auto max-w-2xl space-y-4 px-4 pt-3 pb-10">
-          {/* Language Switcher + Manual Capture Shortcut */}
+          {/* Language Switcher (acts as Target Language in ZH -> Foreign mode) + Manual Capture Shortcut */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-              {LANG_ORDER.map((l) => {
-                const c = LANG_CONFIG[l];
-                const active = lang === l;
-                return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+                {LANG_ORDER.map((l) => {
+                  const c = LANG_CONFIG[l];
+                  const active = lang === l;
+                  return (
+                    <button
+                      key={l}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onChangeLang(l)}
+                      style={
+                        active
+                          ? {
+                              backgroundColor: c.softVar,
+                              borderColor: c.borderVar,
+                              color: c.accentVar,
+                            }
+                          : undefined
+                      }
+                      className={`h-7 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                        active
+                          ? ''
+                          : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span lang={c.htmlLang} className={c.fontClass}>
+                        {c.nativeName}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {inputScript === 'hanzi' && trimmedQuery && (
+                lang === 'ja' ? (
                   <button
-                    key={l}
                     type="button"
-                    aria-pressed={active}
-                    onClick={() => onChangeLang(l)}
+                    onClick={() =>
+                      setJaDirOverride({
+                        query: trimmedQuery,
+                        dir: isReverseZh ? 'foreign-to-zh' : 'zh-to-foreign',
+                      })
+                    }
+                    title="汉字词条可在「中译日」与「日语查词」之间一键切换"
                     style={
-                      active
+                      isReverseZh
                         ? {
-                            backgroundColor: c.softVar,
-                            borderColor: c.borderVar,
-                            color: c.accentVar,
+                            backgroundColor: cfg.softVar,
+                            borderColor: cfg.borderVar,
+                            color: cfg.accentVar,
                           }
                         : undefined
                     }
-                    className={`h-7 rounded-lg border px-2.5 text-xs font-semibold transition ${
-                      active
+                    className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-semibold transition active:scale-95 ${
+                      isReverseZh
                         ? ''
-                        : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <span lang={c.htmlLang} className={c.fontClass}>
-                      {c.nativeName}
-                    </span>
+                    <ArrowLeftRight className="h-3 w-3" />
+                    {isReverseZh ? '中 → 日' : '日 → 中'}
                   </button>
-                );
-              })}
+                ) : (
+                  <span
+                    style={{
+                      backgroundColor: cfg.softVar,
+                      borderColor: cfg.borderVar,
+                      color: cfg.accentVar,
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold"
+                  >
+                    <Languages className="h-3 w-3" />
+                    中 → {cfg.shortLabel}
+                  </span>
+                )
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -549,11 +713,19 @@ export function OmniSearchCenter({
               <button
                 type="button"
                 onClick={() =>
-                  onManualCapture({
-                    lang,
-                    term: trimmedQuery,
-                    status: settings.defaultCaptureStatus,
-                  })
+                  onManualCapture(
+                    isReverseZh
+                      ? {
+                          lang,
+                          meaning: trimmedQuery,
+                          status: settings.defaultCaptureStatus,
+                        }
+                      : {
+                          lang,
+                          term: trimmedQuery,
+                          status: settings.defaultCaptureStatus,
+                        },
+                  )
                 }
                 className="inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
               >
@@ -571,16 +743,14 @@ export function OmniSearchCenter({
                   <Search className="h-5 w-5" />
                 </div>
                 <p className="font-zh text-sm font-semibold text-[var(--text-primary)]">
-                  查词 + 搜词库一体化中心
+                  双向查词 + 搜词库一体化中心
                 </p>
                 <p className="font-zh mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  直接输入英语、日语（含活用变形或纯汉字）、韩语词条：先瞬时检索你的本地词库防重复，再并行拉取多源词典并一键收入生词本。
+                  输入外文自动识别语种（外 → 中），输入中文则按上方选中的目标语种即时译出地道日/英/韩表达（中 → 外），全部支持一键收入生词本。
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                  <span className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1">例：nuance</span>
-                  <span className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1">例：曖昧</span>
-                  <span className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1">例：食べなかった</span>
-                  <span className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1">例：약속</span>
+                  <span className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1">外→中：nuance / 曖昧 / 약속</span>
+                  <span className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1">中→外：尴尬 / 顺其自然 / 好久不见</span>
                 </div>
               </div>
             </div>
@@ -724,7 +894,11 @@ export function OmniSearchCenter({
                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                   <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
                     <BookMarked className="h-3.5 w-3.5" style={{ color: cfg.accentVar }} />
-                    <span>在线词典（{cfg.zhName}）</span>
+                    <span>
+                      {isReverseZh
+                        ? `中译${cfg.shortLabel}词典（中 → ${cfg.zhName}）`
+                        : `在线词典（${cfg.zhName}）`}
+                    </span>
                     {lookupState.response?.fromCache && (
                       <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
                         24h 缓存
@@ -743,41 +917,65 @@ export function OmniSearchCenter({
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={aiState.loading}
-                      onClick={handleSentenceBreakdown}
-                      className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
-                        looksLikeSentence
-                          ? 'border-violet-400/60 bg-violet-500/20 text-violet-200 shadow-sm'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {aiState.loading && aiState.mode === 'breakdown' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Scissors className="h-3.5 w-3.5 text-violet-400" />
-                      )}
-                      {aiState.loading && aiState.mode === 'breakdown' ? '拆解中...' : '拆解整句'}
-                    </button>
+                    {isReverseZh ? (
+                      <button
+                        type="button"
+                        disabled={aiState.loading}
+                        onClick={handleAiZhTranslate}
+                        className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
+                          shouldHighlightAi
+                            ? 'border-violet-400/55 bg-violet-500/18 text-violet-300 shadow-sm'
+                            : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {aiState.loading && aiState.mode === 'zh-translate' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                        )}
+                        {aiState.loading && aiState.mode === 'zh-translate'
+                          ? '翻译中...'
+                          : 'AI 地道译词'}
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={aiState.loading}
+                          onClick={handleSentenceBreakdown}
+                          className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
+                            looksLikeSentence
+                              ? 'border-violet-400/60 bg-violet-500/20 text-violet-200 shadow-sm'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {aiState.loading && aiState.mode === 'breakdown' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Scissors className="h-3.5 w-3.5 text-violet-400" />
+                          )}
+                          {aiState.loading && aiState.mode === 'breakdown' ? '拆解中...' : '拆解整句'}
+                        </button>
 
-                    <button
-                      type="button"
-                      disabled={aiState.loading}
-                      onClick={handleAiDeepLookup}
-                      className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
-                        shouldHighlightAi && !looksLikeSentence
-                          ? 'border-violet-400/55 bg-violet-500/18 text-violet-300 shadow-sm'
-                          : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {aiState.loading && aiState.mode === 'single' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                      )}
-                      {aiState.loading && aiState.mode === 'single' ? '解析中...' : 'AI 深度解析'}
-                    </button>
+                        <button
+                          type="button"
+                          disabled={aiState.loading}
+                          onClick={handleAiDeepLookup}
+                          className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
+                            shouldHighlightAi && !looksLikeSentence
+                              ? 'border-violet-400/55 bg-violet-500/18 text-violet-300 shadow-sm'
+                              : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {aiState.loading && aiState.mode === 'single' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                          )}
+                          {aiState.loading && aiState.mode === 'single' ? '解析中...' : 'AI 深度解析'}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -839,6 +1037,63 @@ export function OmniSearchCenter({
                   </div>
                 )}
 
+                {/* ZH -> Foreign AI Idiomatic Translation Banner */}
+                {aiState.zhTranslate && (
+                  <div className="animate-fade-in space-y-2.5 rounded-2xl border border-violet-400/45 bg-violet-500/10 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-300">
+                        <Languages className="h-3.5 w-3.5" />
+                        AI 地道译词 · 推荐 {aiState.zhTranslate.items.length} 个{cfg.zhName}表达
+                      </span>
+                      {aiState.zhTranslate.items.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={bulkSavingAi}
+                          onClick={() =>
+                            handleSaveAllAiItems(aiState.zhTranslate!.items, `中译${cfg.shortLabel}`)
+                          }
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-violet-500 px-2.5 text-[11px] font-semibold text-white active:scale-95 disabled:opacity-60"
+                        >
+                          <Inbox className="h-3 w-3" />
+                          全部收入收件箱
+                        </button>
+                      )}
+                    </div>
+                    {aiState.zhTranslate.naturalSentence && (
+                      <div className="flex items-start justify-between gap-2.5 rounded-xl border border-violet-400/25 bg-[var(--bg-surface)]/80 px-3 py-2.5">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p
+                            lang={cfg.htmlLang}
+                            className={`${cfg.fontClass} text-sm font-semibold leading-relaxed text-[var(--text-primary)]`}
+                          >
+                            {aiState.zhTranslate.naturalSentence}
+                          </p>
+                          {aiState.zhTranslate.naturalSentenceReading && (
+                            <p
+                              lang={cfg.htmlLang}
+                              className={`${cfg.fontClass} text-xs text-[var(--text-secondary)]`}
+                            >
+                              {aiState.zhTranslate.naturalSentenceReading}
+                            </p>
+                          )}
+                        </div>
+                        <SpeakButton
+                          text={aiState.zhTranslate.naturalSentence}
+                          lang={lang}
+                          rate={settings.speechRate}
+                          size="sm"
+                          onWarning={(m) => onNotify(m, 'warning')}
+                        />
+                      </div>
+                    )}
+                    {aiState.zhTranslate.usageNote && (
+                      <p className="font-zh text-xs leading-relaxed text-[var(--text-secondary)]">
+                        💡 {aiState.zhTranslate.usageNote}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* Sentence / Paragraph Breakdown Summary Banner */}
                 {aiState.breakdown && (
                   <div className="animate-fade-in space-y-2.5 rounded-2xl border border-violet-400/45 bg-violet-500/10 p-3.5">
@@ -850,8 +1105,10 @@ export function OmniSearchCenter({
                       {aiState.breakdown.items.length > 0 && (
                         <button
                           type="button"
-                          disabled={bulkSavingBreakdown}
-                          onClick={handleSaveAllBreakdown}
+                          disabled={bulkSavingAi}
+                          onClick={() =>
+                            handleSaveAllAiItems(aiState.breakdown!.items, '原句拆解')
+                          }
                           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-violet-500 px-2.5 text-[11px] font-semibold text-white active:scale-95 disabled:opacity-60"
                         >
                           <Inbox className="h-3 w-3" />
@@ -876,7 +1133,11 @@ export function OmniSearchCenter({
                 {lookupState.loading && displayedResults.length === 0 && (
                   <div className="flex items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-10 text-xs text-[var(--text-secondary)]">
                     <Loader2 className="h-4 w-4 animate-spin" style={{ color: cfg.accentVar }} />
-                    <span>正在并行查询 {cfg.zhName} 词典源...</span>
+                    <span>
+                      {isReverseZh
+                        ? `正在查询「${trimmedQuery}」的${cfg.zhName}表达...`
+                        : `正在并行查询 ${cfg.zhName} 词典源...`}
+                    </span>
                   </div>
                 )}
 
@@ -1163,33 +1424,56 @@ export function OmniSearchCenter({
                           : `常规词典未直接命中「${trimmedQuery}」`}
                       </p>
                       <p className="font-zh text-xs text-[var(--text-secondary)]">
-                        如果是整句、剧集台词或生僻短语，可以一键「拆解整句」挑出核心表达，或用「AI 深度解析」。
+                        {isReverseZh
+                          ? `中文口语或整句可以一键点「AI 地道译词」，直接获取最自然的${cfg.zhName}表达并辨析语感。`
+                          : '如果是整句、剧集台词或生僻短语，可以一键「拆解整句」挑出核心表达，或用「AI 深度解析」。'}
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={handleSentenceBreakdown}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/55 bg-violet-500/20 px-3.5 text-xs font-semibold text-violet-200 active:scale-95"
-                        >
-                          <Scissors className="h-3.5 w-3.5" />
-                          AI 拆解句中生词
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleAiDeepLookup}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/40 bg-violet-500/12 px-3 text-xs font-semibold text-violet-300 active:scale-95"
-                        >
-                          <Sparkles className="h-3.5 w-3.5" />
-                          单条深度解析
-                        </button>
+                        {isReverseZh ? (
+                          <button
+                            type="button"
+                            onClick={handleAiZhTranslate}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/55 bg-violet-500/20 px-3.5 text-xs font-semibold text-violet-200 active:scale-95"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            AI 地道译为{cfg.zhName}
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={handleSentenceBreakdown}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/55 bg-violet-500/20 px-3.5 text-xs font-semibold text-violet-200 active:scale-95"
+                            >
+                              <Scissors className="h-3.5 w-3.5" />
+                              AI 拆解句中生词
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleAiDeepLookup}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-400/40 bg-violet-500/12 px-3 text-xs font-semibold text-violet-300 active:scale-95"
+                            >
+                              <Sparkles className="h-3.5 w-3.5" />
+                              单条深度解析
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
-                            onManualCapture({
-                              lang,
-                              term: trimmedQuery,
-                              status: settings.defaultCaptureStatus,
-                            })
+                            onManualCapture(
+                              isReverseZh
+                                ? {
+                                    lang,
+                                    meaning: trimmedQuery,
+                                    status: settings.defaultCaptureStatus,
+                                  }
+                                : {
+                                    lang,
+                                    term: trimmedQuery,
+                                    status: settings.defaultCaptureStatus,
+                                  },
+                            )
                           }
                           className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] active:scale-95"
                         >

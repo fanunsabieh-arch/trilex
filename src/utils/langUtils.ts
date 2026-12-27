@@ -100,13 +100,14 @@ export const EN_REGISTER_LABELS: Record<NonNullable<EnMeta['register']>, string>
 
 export const PITCH_PRESETS = ['⓪', '①', '②', '③', '④', '⑤'] as const;
 
+export type InputScript = 'ja' | 'ko' | 'en' | 'hanzi' | 'other';
+
 /**
- * Auto-detect script from user input.
- * When `defaultKanjiToJa` is true (used in Omni-Search), pure Hanzi/Kanji defaults to Japanese ('ja').
+ * Classify raw search input script without conflating Chinese Hanzi with Japanese Kanji.
  */
-export function detectLanguage(text: string, options?: { defaultKanjiToJa?: boolean }): Lang | null {
+export function detectInputScript(text: string): InputScript {
   const trimmed = text.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return 'other';
 
   // Hangul Syllables & Jamo -> Korean
   if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/.test(trimmed)) {
@@ -116,12 +117,47 @@ export function detectLanguage(text: string, options?: { defaultKanjiToJa?: bool
   if (/[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF]/.test(trimmed)) {
     return 'ja';
   }
-  // Predominantly Latin letters -> English
+  // Latin letters without Hanzi -> English
   if (/[A-Za-z]/.test(trimmed) && !/[\u4E00-\u9FFF]/.test(trimmed)) {
     return 'en';
   }
-  // Pure Kanji / CJK ideographs -> default to Japanese in Omni-Search mode
-  if (options?.defaultKanjiToJa && /[\u4E00-\u9FFF]/.test(trimmed)) {
+  // Pure Hanzi / Kanji (possibly with numbers/punctuation)
+  if (/[\u4E00-\u9FFF]/.test(trimmed)) {
+    return 'hanzi';
+  }
+  return 'other';
+}
+
+// High-frequency Simplified Chinese characters & particles that do not appear as standard Japanese Kanji
+const SIMPLIFIED_OR_ZH_GRAMMAR_RE =
+  /[的了吗呢吧啊呀哦嗯啥咱这那哪们么没很太刚跟给把被让帮烦累饿坏错对请问谢欢迎说讲话语词书写读听见现观买卖车东门间关闭开时长专义习乡乱争亲亿仅从优伤伦伪传债倾偿储儿兑党兰兴养兽冲决况冻净凄准凉减凑几凤凭凯击划刚创删剂劝办务动励劲劳势勋汇区医华协单卢卧卫厂厅历厉压厌厕厢厦厨县双发变叙叠只叫叹吓吕吨启员呜呢哑哗哟哨哭唤啤啦啸喷嘘嘱团园围图圆圣场坏块坚坛坝坠垒垦垫报昼声处备复够头夸夹夺奋奖妆妇妈娇娱婴孙宁宝实宠审宪宽宾寝寻导寿将尔尘尴尬尽层屉届属屡屿岁岂岗岛岭峦崭币帅师帐帜帧帮广庄庆库应庙庞废异弃张弥弯弹归当录彻征径忆忧怀态怜总恳恶恼悦悬悯惊惧惨惩惫惬惭惯愤愿懒戏战扑执扩扫扬扰抚抛抠抡抢护担拟拢拣拥拦拧拨择挂挚挛挠挡挣挤挥捞损捡换捣据掷掺揉揽搀搁搂搅摇摊摆撑撤敌敛斋斩断无旧旷晒晓晕暂暖畅书会术机杀杂权杨极构枣枪枫柜柠标栈栋栏树栖样档桥桩梦检楼概樱橱欢欧歼残殴毁毕毙毡气氢氧汉污汤汹沟沦沧沪泞泪泽洁洒洼浆浇浊测济浑浓涂涌涛涝润涧涨涩淀渊渗渐渔温湾湿溃溅滚满滤滥滨滩潜澜灭灯灵灶灾灿炉炼炽烁烂烧烫热焕营爱爷牵牺状犹狮狱猎猪献玛环琐砖硕确码碍礼祷祸离秃种积称稳穷窃窍窝窥竞笔筑筛筹签简篮粮紧纠约级纪纯纱纲纳纵纷纸纹纺纽线练组绅细织终绊绍经结绕绘给绝统继绩绪续绳维绵综绿缓编缘缝缩缴罚罢罗翘翻职联聪肃肠肤肿胀胁胆胜胶脉脏脑脚脱脸腻腾舰舱艺节苏苹范茎茧荐荣药获蓝蔼蕴虏虑虚虽虾蚁蚕蛮蛰蝇蝉蜡补衬衫袜袭装裤规觅视览觉誉订认讨让训议讯记讳讶许论讼讽设访诀证评识诈诉诊译试诗诚诞询详误诱诸诺课谁调谅谈谊谋谎谐谓谜谣谨谱谴贝负贡财责贤败账货质贩贪贫贬购贯贱贴贵贷贸费贺贼贿资赏赐赔赖赚赛赠赢赶趋跃践踪踊轨软轰轻载较辅辆辈辉辑输辞辩边辽达迁过迈迎运进远违连迟迹适选逊递逻遗遥邮邻郁酿释鉴针钉钞钟钢钥钩钱钻铁铃铅铜铝铭银铸铺链销锁锅锋锡锦键镇镜镰闪闲闷闹闻阁阀阅阔队阳阴阵阶际陆陈险随隐隶难雏雕雾霉韧韩韵页顶项顺须顽顾顿颁颂预颅领颇颈频颗题颜额颠颤风飘飞饥饭饮饰饱饲饺饼饿馆马驱驴驶驻驼驾骂骄验骑骗骚骤鱼鲁鲜鲸鸟鸡鸣鸭鹅鹰麦齐齿龄龙龟]/;
+
+/**
+ * Heuristic to tell whether a pure-Hanzi query is likely Simplified Chinese or a Chinese phrase/sentence
+ * rather than a Japanese Kanji headword (used in 'ja' auto mode).
+ */
+export function looksClearlyChinese(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || detectInputScript(trimmed) !== 'hanzi') return false;
+  if (SIMPLIFIED_OR_ZH_GRAMMAR_RE.test(trimmed)) return true;
+  // Pure Hanzi phrase of 5+ ideographs or containing Chinese sentence punctuation is almost always Chinese
+  const hanziCount = (trimmed.match(/[\u4E00-\u9FFF]/g) ?? []).length;
+  if (hanziCount >= 5) return true;
+  if (/[，。？！、；：“”‘’]/.test(trimmed)) return true;
+  return false;
+}
+
+/**
+ * Auto-detect script from user input.
+ * When `defaultKanjiToJa` is true, pure Hanzi/Kanji defaults to Japanese ('ja').
+ * When false (used in bidirectional Omni-Search), pure Hanzi returns null so the active target language is preserved.
+ */
+export function detectLanguage(text: string, options?: { defaultKanjiToJa?: boolean }): Lang | null {
+  const script = detectInputScript(text);
+  if (script === 'ja' || script === 'ko' || script === 'en') {
+    return script;
+  }
+  if (script === 'hanzi' && options?.defaultKanjiToJa) {
     return 'ja';
   }
   return null;

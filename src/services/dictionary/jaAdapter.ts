@@ -423,3 +423,374 @@ export async function lookupJapanese(
 
   return { results: [], statuses };
 }
+
+// Occasional Simplified Chinese chars that leak into Youdao CJ Japanese entries (e.g. 習惯 -> 習慣)
+const YOUDAO_CJ_SIMPLIFIED_FIX: Record<string, string> = {
+  惯: '慣',
+  习: '習',
+  准: '準',
+  备: '備',
+  气: '気',
+  约: '約',
+  馆: '館',
+  书: '書',
+  体: '体',
+  发: '発',
+  变: '変',
+  实: '実',
+  关: '関',
+  观: '観',
+  觉: '覚',
+  经: '経',
+  济: '済',
+  礼: '礼',
+  战: '戦',
+  声: '声',
+  处: '処',
+  乐: '楽',
+  样: '様',
+  检: '検',
+  满: '満',
+  点: '点',
+  独: '独',
+  总: '総',
+  续: '続',
+  转: '転',
+  轻: '軽',
+  迟: '遅',
+  静: '静',
+  广: '広',
+  医: '医',
+  当: '当',
+  择: '択',
+  来: '来',
+  归: '帰',
+  温: '温',
+  绘: '絵',
+  缘: '縁',
+  脏: '臓',
+  触: '触',
+  险: '険',
+  隐: '隠',
+  颜: '顔',
+  龄: '齢',
+};
+
+function fixYoudaoJaChars(str: string): string {
+  return str.replace(/[\u4E00-\u9FFF]/g, (ch) => YOUDAO_CJ_SIMPLIFIED_FIX[ch] ?? ch);
+}
+
+function hasJapaneseKana(str: string): boolean {
+  return /[\u3040-\u309F\u30A0-\u30FF]/.test(str);
+}
+
+function pickJaExamples(term: string, reading: string, pool: LookupExample[]): LookupExample[] {
+  const stem =
+    term.length >= 2 && /[るうくぐすつぬぶむい]$/.test(term) ? term.slice(0, -1) : term;
+  const matched = pool.filter(
+    (ex) =>
+      ex.sentence.includes(term) ||
+      (stem.length >= 2 && ex.sentence.includes(stem)) ||
+      (reading.length >= 2 && ex.sentence.includes(reading)),
+  );
+  return (matched.length > 0 ? matched : pool).slice(0, 2);
+}
+
+async function fetchEnglishBridgeTopWord(query: string, base: string): Promise<string | null> {
+  try {
+    const url = `${base}/youdao/jsonapi?q=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(url, {}, 3000);
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, unknown>;
+    const ce = data.ce as {
+      word?: Array<{
+        trs?: Array<{
+          tr?: Array<{
+            l?: { pos?: string; i?: Array<string | { '#text'?: string }> };
+          }>;
+        }>;
+      }>;
+    } | undefined;
+    for (const group of ce?.word?.[0]?.trs ?? []) {
+      for (const tr of group.tr ?? []) {
+        const raw = (tr.l?.i ?? [])
+          .map((p) => (typeof p === 'string' ? p : p?.['#text'] ?? ''))
+          .join('')
+          .trim();
+        if (raw && /^[A-Za-z][A-Za-z\s-]{1,28}$/.test(raw)) {
+          return raw;
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+interface ZhToJaCandidate {
+  term: string;
+  reading?: string;
+  pitch?: string;
+  pos?: string;
+  audioUrl?: string;
+  nuance?: string;
+  sourceName: string;
+  preEnriched?: LookupResult;
+}
+
+/**
+ * Reverse lookup: Chinese -> Japanese via Youdao CJ / NewCJ / WebTrans,
+ * supplemented by Jotoba (direct enrichment + English-bridge fallback when CJ only has explanatory prose).
+ */
+export async function lookupZhToJapanese(
+  query: string,
+  options: LookupOptions = {},
+): Promise<{ results: LookupResult[]; statuses: SourceStatus[] }> {
+  const base = resolveDictApiBase(options.dictProxyBaseUrl);
+  const statuses: SourceStatus[] = [];
+
+  let data: Record<string, unknown>;
+  try {
+    const url = `${base}/youdao/jsonapi?le=jap&q=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(url, {}, 4500);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    data = (await res.json()) as Record<string, unknown>;
+  } catch (err) {
+    statuses.push({ name: '有道汉日', ok: false, error: String(err) });
+    return { results: [], statuses };
+  }
+
+  const candidates: ZhToJaCandidate[] = [];
+  const seen = new Set<string>();
+  const examples: LookupExample[] = [];
+
+  const pushCandidate = (c: ZhToJaCandidate) => {
+    const cleanTerm = fixYoudaoJaChars(c.term).trim();
+    if (!cleanTerm || seen.has(cleanTerm)) return;
+    seen.add(cleanTerm);
+    candidates.push({ ...c, term: cleanTerm });
+  };
+
+  // 1. If Youdao's JC matched an exact Japanese cognate (e.g. 准备 -> 準備 じゅんび ①), keep it as a strong candidate!
+  const jc = data.jc as {
+    word?: Array<{
+      phonesup?: string;
+      origin?: string;
+      speech?: string;
+      'return-phrase'?: { l?: { i?: string } };
+      trs?: Array<{ pos?: string; tr?: Array<{ l?: { i?: string[] } }> }>;
+    }>;
+  } | undefined;
+  const jcWord = jc?.word?.[0];
+  if (jcWord?.origin && jcWord['return-phrase']?.l?.i) {
+    const cleanOrigin = fixYoudaoJaChars(stripHtmlTags(jcWord.origin));
+    const reading = stripHtmlTags(jcWord['return-phrase'].l.i);
+    if (cleanOrigin && hasJapaneseKana(reading)) {
+      pushCandidate({
+        term: cleanOrigin,
+        reading,
+        pitch: jcWord.phonesup ? formatPitchBadge(jcWord.phonesup) : undefined,
+        pos: jcWord.trs?.[0]?.pos,
+        audioUrl: jcWord.speech ? `https://dict.youdao.com/dictvoice?audio=${jcWord.speech}` : undefined,
+        sourceName: '有道汉日',
+      });
+    }
+  }
+
+  // 2. Youdao CJ (现代日汉汉日词典)
+  const cj = data.cj as {
+    word?: Array<{
+      trs?: Array<{
+        tr?: Array<{ l?: { i?: string[] } }>;
+      }>;
+    }>;
+  } | undefined;
+
+  for (const group of cj?.word?.[0]?.trs ?? []) {
+    for (const tr of group.tr ?? []) {
+      for (const line of tr.l?.i ?? []) {
+        const cleaned = stripHtmlTags(String(line));
+        const segments = cleaned.split(/[。；;]+/);
+        for (const seg of segments) {
+          let text = seg.trim();
+          if (!text) continue;
+          let nuance: string | undefined;
+          const pMatch = text.match(/^[（(]([^）)]+)[）)]\s*(.+)$/);
+          if (pMatch) {
+            nuance = pMatch[1].trim();
+            text = pMatch[2].trim();
+          }
+          text = text
+            .replace(/^[…・〜～]+|[…・〜～]+$/g, '')
+            .replace(/[（(][^）)]*[）)]/g, '')
+            .trim();
+          // Skip long explanatory clauses with commas (e.g. "状態、境遇、立場が苦しい")
+          if (!text || /[、,]/.test(text) || text.length > 12) continue;
+          if (!hasJapaneseKana(text) && !/[\u4E00-\u9FFF]/.test(text)) continue;
+          // Skip pure Chinese identical to query if it has no kana and wasn't confirmed by JC
+          if (text === query.trim() && !hasJapaneseKana(text) && !jcWord?.origin) continue;
+          pushCandidate({ term: text, nuance, sourceName: '有道汉日' });
+        }
+      }
+    }
+  }
+
+  // 3. WebTrans exact matches (great for spoken phrases like 好久不见 -> お久しぶりです / 久しぶり)
+  const webTrans = data.web_trans as {
+    'web-translation'?: Array<{
+      '@same'?: string;
+      trans?: Array<{ value?: string }>;
+    }>;
+  } | undefined;
+  const exactWt = webTrans?.['web-translation']?.find((w) => w['@same'] === 'true');
+  for (const t of exactWt?.trans?.slice(0, 4) ?? []) {
+    if (!t.value) continue;
+    const val = stripHtmlTags(t.value).replace(/[。！!]+$/, '').trim();
+    if (val && val.length <= 18 && hasJapaneseKana(val)) {
+      pushCandidate({ term: val, sourceName: '有道汉日' });
+    }
+  }
+
+  // 4. JLPT exam sentences from newcj + bilingual sentences (SWAPPED: sentence-translation is Japanese!)
+  const newcj = data.newcj as {
+    ja_exam_sents?: {
+      sents?: Array<{
+        level?: string;
+        sent?: string;
+        sentTrans?: string;
+      }>;
+    };
+  } | undefined;
+  for (const s of newcj?.ja_exam_sents?.sents?.slice(0, 4) ?? []) {
+    if (s.sentTrans && hasJapaneseKana(s.sentTrans)) {
+      examples.push({
+        sentence: stripHtmlTags(s.sentTrans),
+        translation: s.sent ? stripHtmlTags(s.sent) : undefined,
+        source: s.level ? `JLPT ${s.level}` : '有道汉日',
+      });
+    }
+  }
+
+  const blng = data.blng_sents_part as {
+    'sentence-pair'?: Array<{ sentence?: string; 'sentence-translation'?: string }>;
+  } | undefined;
+  for (const sp of blng?.['sentence-pair'] ?? []) {
+    const jaSent = sp['sentence-translation'] ? stripHtmlTags(sp['sentence-translation']) : '';
+    const zhSent = sp.sentence ? stripHtmlTags(sp.sentence) : undefined;
+    if (jaSent && hasJapaneseKana(jaSent) && examples.length < 7) {
+      if (!examples.some((e) => e.sentence === jaSent)) {
+        examples.push({ sentence: jaSent, translation: zhSent, source: '双语例句' });
+      }
+    }
+  }
+
+  const hasYoudaoHits = candidates.length > 0;
+  statuses.push({ name: '有道汉日', ok: hasYoudaoHits, error: hasYoudaoHits ? undefined : '无直接词条' });
+
+  // 5. Smart English-bridge Jotoba supplement: when Youdao CJ yields < 2 concise words (e.g. 尴尬 -> awkward -> 気まずい)
+  let jotobaBridgeUsed = false;
+  if (candidates.length < 2 && query.trim().length <= 6) {
+    const enWord = await fetchEnglishBridgeTopWord(query.trim(), base);
+    if (enWord) {
+      try {
+        const bridged = await fetchJotobaJa(enWord, base);
+        const commonFirst = [...bridged].sort((a, b) => Number(Boolean(b.common)) - Number(Boolean(a.common)));
+        for (const item of commonFirst.slice(0, 3)) {
+          if (!seen.has(item.term)) {
+            seen.add(item.term);
+            candidates.unshift({
+              term: item.term,
+              sourceName: 'Jotoba',
+              preEnriched: item,
+            });
+            jotobaBridgeUsed = true;
+          }
+        }
+      } catch {
+        // silent fallback
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { results: [], statuses };
+  }
+
+  const selected = candidates.slice(0, 4);
+
+  // 6. Enrich non-bridged short Japanese candidates with Jotoba for kana reading, Tokyo pitch accent, POS & audio
+  const enrichTargets = selected.slice(0, 3);
+  const jotobaSettled = await Promise.allSettled(
+    enrichTargets.map(async (cand) => {
+      if (cand.preEnriched) return cand.preEnriched;
+      if (cand.term.length > 10) return null;
+      const list = await fetchJotobaJa(cand.term, base);
+      return (
+        list.find((r) => r.term === cand.term || (r.meta as JaMeta).reading === cand.term) ??
+        list[0] ??
+        null
+      );
+    }),
+  );
+
+  let jotobaOk = jotobaBridgeUsed;
+
+  const results: LookupResult[] = selected.map((cand, idx) => {
+    const settled = idx < jotobaSettled.length ? jotobaSettled[idx] : null;
+    const jItem =
+      cand.preEnriched ??
+      (settled && settled.status === 'fulfilled' ? settled.value : null);
+    if (jItem) jotobaOk = true;
+
+    const jMeta = jItem ? (jItem.meta as JaMeta) : null;
+    const finalTerm = jItem?.term || cand.term;
+    const hasKanji = /[\u4E00-\u9FFF]/.test(finalTerm);
+    const reading = jMeta?.reading || cand.reading || (!hasKanji ? finalTerm : '');
+    const pitchAccent = jMeta?.pitchAccent || cand.pitch;
+    const pos = jMeta?.pos || cand.pos;
+
+    const audioUrls: string[] = [...(jItem?.audioUrls ?? [])];
+    if (cand.audioUrl && !audioUrls.includes(cand.audioUrl)) audioUrls.push(cand.audioUrl);
+    if (audioUrls.length === 0) {
+      audioUrls.push(
+        `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(reading || finalTerm)}&le=jap`,
+      );
+    }
+
+    const sources = Array.from(new Set([cand.sourceName, ...(jItem ? ['Jotoba'] : [])]));
+    const badges = ['中→日', ...(jItem?.common ? ['常用词'] : [])];
+
+    const secondaryMeanings = [
+      ...(cand.nuance ? [`语境：${cand.nuance}`] : []),
+      ...(jItem?.secondaryMeanings?.slice(0, 2) ?? []),
+    ];
+
+    const meta: JaMeta = {
+      kanji: hasKanji ? jMeta?.kanji || finalTerm : undefined,
+      reading,
+      pitchAccent,
+      pos,
+    };
+
+    return {
+      id: `zh2ja-${finalTerm}-${idx}`,
+      lang: 'ja',
+      term: finalTerm,
+      meaning: query.trim(),
+      secondaryMeanings: secondaryMeanings.length > 0 ? secondaryMeanings : undefined,
+      audioUrls,
+      examples: pickJaExamples(finalTerm, reading, examples),
+      sources,
+      common: jItem?.common,
+      badges,
+      meta,
+    };
+  });
+
+  if (jotobaOk) {
+    statuses.push({ name: 'Jotoba', ok: true });
+  }
+
+  return { results, statuses };
+}

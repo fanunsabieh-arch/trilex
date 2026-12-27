@@ -358,3 +358,236 @@ export async function lookupEnglish(
 
   return { results: [result], statuses };
 }
+
+interface ZhToEnCandidate {
+  term: string;
+  pos?: string;
+  tran?: string;
+  hasPos: boolean;
+}
+
+function extractCeTerm(items?: Array<string | { '#text'?: string }>): string {
+  if (!Array.isArray(items)) return '';
+  const raw = items
+    .map((part) => {
+      if (typeof part === 'string') return part;
+      if (part && typeof part === 'object' && typeof part['#text'] === 'string') {
+        return part['#text'];
+      }
+      return '';
+    })
+    .join('');
+  return stripHtmlTags(raw).replace(/\s+/g, ' ').trim();
+}
+
+function pickMatchingExamples(term: string, examples: LookupExample[]): LookupExample[] {
+  const lower = term.toLowerCase();
+  const root = lower.split(/\s+/)[0] ?? lower;
+  const matched = examples.filter((ex) => {
+    const s = ex.sentence.toLowerCase();
+    return s.includes(lower) || (root.length >= 4 && s.includes(root.slice(0, -1)));
+  });
+  return (matched.length > 0 ? matched : examples).slice(0, 2);
+}
+
+/**
+ * Reverse lookup: Chinese -> English via Youdao CE / CE_NEW / WebTrans,
+ * then enriches top candidates with IPA phonetics, collocations, and US/UK audio.
+ */
+export async function lookupZhToEnglish(
+  query: string,
+  options: LookupOptions = {},
+): Promise<{ results: LookupResult[]; statuses: SourceStatus[] }> {
+  const base = resolveDictApiBase(options.dictProxyBaseUrl);
+  const statuses: SourceStatus[] = [];
+
+  let data: Record<string, unknown>;
+  try {
+    const url = `${base}/youdao/jsonapi?q=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(url, {}, 4500);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    data = (await res.json()) as Record<string, unknown>;
+  } catch (err) {
+    statuses.push({ name: '有道汉英', ok: false, error: String(err) });
+    return { results: [], statuses };
+  }
+
+  const candidates: ZhToEnCandidate[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (term: string, pos?: string, tran?: string) => {
+    const clean = term.replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '').trim();
+    if (!clean || clean.length > 64 || !/[A-Za-z]/.test(clean)) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ term: clean, pos, tran, hasPos: Boolean(pos) });
+  };
+
+  // 1. Primary structured Youdao CE entries
+  const ce = data.ce as {
+    word?: Array<{
+      trs?: Array<{
+        tr?: Array<{
+          l?: {
+            pos?: string;
+            i?: Array<string | { '#text'?: string }>;
+            '#tran'?: string;
+          };
+        }>;
+      }>;
+    }>;
+  } | undefined;
+
+  for (const group of ce?.word?.[0]?.trs ?? []) {
+    for (const tr of group.tr ?? []) {
+      const term = extractCeTerm(tr.l?.i);
+      const pos = tr.l?.pos ? stripHtmlTags(tr.l.pos) : undefined;
+      const tran = tr.l?.['#tran'] ? stripHtmlTags(tr.l['#tran']) : undefined;
+      if (term) addCandidate(term, pos, tran);
+    }
+  }
+
+  // 2. CE_NEW entries & bilingual examples
+  const examples: LookupExample[] = [];
+  const ceNew = data.ce_new as {
+    word?: Array<{
+      trs?: Array<{
+        tr?: Array<{
+          l?: { i?: string[] };
+          exam?: Array<{
+            i?: {
+              f?: { l?: { i?: string } };
+              n?: { l?: { i?: string } };
+            };
+          }>;
+        }>;
+      }>;
+    }>;
+  } | undefined;
+
+  for (const group of ceNew?.word?.[0]?.trs ?? []) {
+    for (const tr of group.tr ?? []) {
+      for (const line of tr.l?.i ?? []) {
+        const parts = stripHtmlTags(String(line)).split(/[;；:：]/);
+        for (const p of parts) {
+          if (candidates.length < 4) addCandidate(p);
+        }
+      }
+      for (const ex of tr.exam ?? []) {
+        const enSent = ex.i?.f?.l?.i ? stripHtmlTags(ex.i.f.l.i) : '';
+        const zhSent = ex.i?.n?.l?.i ? stripHtmlTags(ex.i.n.l.i) : undefined;
+        if (enSent && /[A-Za-z]/.test(enSent) && examples.length < 5) {
+          examples.push({ sentence: enSent, translation: zhSent, source: '新汉英词典' });
+        }
+      }
+    }
+  }
+
+  // 3. Fallback to web_trans (great for Chinese idioms/sentences like 今天天气真好)
+  if (candidates.length === 0) {
+    const webTrans = data.web_trans as {
+      'web-translation'?: Array<{
+        '@same'?: string;
+        trans?: Array<{ value?: string }>;
+      }>;
+    } | undefined;
+    const wtList = webTrans?.['web-translation'] ?? [];
+    const exactWt = wtList.find((w) => w['@same'] === 'true') ?? wtList[0];
+    for (const t of exactWt?.trans?.slice(0, 4) ?? []) {
+      if (t.value) addCandidate(stripHtmlTags(t.value));
+    }
+  }
+
+  // 4. Bilingual sentences (SWAPPED: sentence-translation is English, sentence is Chinese!)
+  const blng = data.blng_sents_part as {
+    'sentence-pair'?: Array<{ sentence?: string; 'sentence-translation'?: string }>;
+  } | undefined;
+  for (const sp of blng?.['sentence-pair'] ?? []) {
+    const enSent = sp['sentence-translation'] ? stripHtmlTags(sp['sentence-translation']) : '';
+    const zhSent = sp.sentence ? stripHtmlTags(sp.sentence) : undefined;
+    if (enSent && /[A-Za-z]/.test(enSent) && examples.length < 6) {
+      if (!examples.some((e) => e.sentence === enSent)) {
+        examples.push({ sentence: enSent, translation: zhSent, source: '双语例句' });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    statuses.push({ name: '有道汉英', ok: false, error: '无直接匹配' });
+    return { results: [], statuses };
+  }
+
+  statuses.push({ name: '有道汉英', ok: true });
+
+  // Rank candidates with POS first so crowdsourced typos without POS don't take top slots
+  const ranked = [...candidates].sort((a, b) => Number(b.hasPos) - Number(a.hasPos)).slice(0, 4);
+
+  // Enrich top 3 word/short-phrase candidates with IPA, collocations & real audio in parallel
+  const enrichTargets = ranked.slice(0, 3);
+  const enrichSettled = await Promise.allSettled(
+    enrichTargets.map((cand) =>
+      cand.term.split(/\s+/).length <= 4 ? fetchYoudaoEn(cand.term, base) : Promise.resolve(null),
+    ),
+  );
+
+  const results: LookupResult[] = [];
+  for (let i = 0; i < ranked.length; i++) {
+    const cand = ranked[i];
+    const settled = i < enrichSettled.length ? enrichSettled[i] : null;
+    const enriched =
+      settled && settled.status === 'fulfilled'
+        ? settled.value
+        : null;
+
+    // Skip unverified entries without POS that fail English dictionary lookup when we already have good hits
+    if (!cand.hasPos && !enriched && results.length >= 2) continue;
+
+    const shortTran = cand.tran
+      ? cand.tran
+          .replace(/[；;。]+$/, '')
+          .split(/[；;]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 2)
+          .join('；')
+      : '';
+    const posPrefix = cand.pos ? `${cand.pos} ` : '';
+    const meaning = shortTran
+      ? `${posPrefix}${shortTran}`
+      : enriched?.zhMeanings.slice(0, 2).join('；') || `${posPrefix}${query.trim()}`;
+
+    const audioUrls =
+      enriched?.audioUrls.length
+        ? enriched.audioUrls
+        : [`https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(cand.term)}&type=2`];
+
+    const matchedExamples = pickMatchingExamples(cand.term, [
+      ...examples,
+      ...(enriched?.examples ?? []),
+    ]);
+
+    const badges = ['中→英', ...(enriched?.badges.slice(0, 2) ?? [])];
+    const meta: EnMeta = {
+      phonetic: enriched?.phonetic,
+      collocations: enriched?.collocations ?? [],
+      register: enriched?.register ?? inferRegister(cand.tran ?? ''),
+      nuance: enriched?.nuance,
+    };
+
+    results.push({
+      id: `zh2en-${cand.term.toLowerCase()}-${i}`,
+      lang: 'en',
+      term: enriched?.term || cand.term,
+      meaning,
+      secondaryMeanings: enriched?.eeMeanings.slice(0, 2),
+      audioUrls,
+      examples: matchedExamples,
+      sources: ['有道汉英'],
+      common: (enriched?.badges.length ?? 0) > 0,
+      badges,
+      meta,
+    });
+  }
+
+  return { results, statuses };
+}

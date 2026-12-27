@@ -379,3 +379,309 @@ function buildFallbackKoResult(
     meta,
   };
 }
+
+interface ZhToKoCandidate {
+  term: string;
+  pos?: string;
+  nuance?: string;
+  sourceName: string;
+  examples: LookupExample[];
+}
+
+function parseKoreanCandidateLine(
+  rawLine: string,
+  pos: string | undefined,
+  sourceName: string,
+  lineExamples: LookupExample[],
+): ZhToKoCandidate[] {
+  const cleaned = stripHtmlTags(rawLine)
+    .replace(/\[[^\]]+\]/g, '') // 습관[버릇]이 되다 -> 습관이 되다
+    .replace(/…+/g, '')
+    .trim();
+  if (!cleaned) return [];
+
+  const parts = cleaned.split(/[.。;；,，/]+/);
+  const out: ZhToKoCandidate[] = [];
+  for (const part of parts) {
+    let text = part.trim();
+    if (!text) continue;
+
+    let nuance: string | undefined;
+    const parenMatch = text.match(/^[（(]([^）)]+)[）)]\s*(.+)$/);
+    if (parenMatch) {
+      nuance = parenMatch[1].trim();
+      text = parenMatch[2].trim();
+    }
+
+    text = text
+      .replace(/[（(][^）)]*[）)]/g, '')
+      .replace(/^[\s·•~-]+|[\s·•~-]+$/g, '')
+      .trim();
+
+    if (!text || text.length > 24 || !/[\uAC00-\uD7AF]/.test(text)) continue;
+    out.push({ term: text, pos, nuance, sourceName, examples: lineExamples });
+  }
+  return out;
+}
+
+function pickKoreanExamples(term: string, pool: LookupExample[]): LookupExample[] {
+  const stem = term.endsWith('하다') && term.length >= 3
+    ? term.slice(0, -2)
+    : term.endsWith('다') && term.length >= 2
+      ? term.slice(0, -1)
+      : term;
+  const matched = pool.filter(
+    (ex) => ex.sentence.includes(term) || (stem.length >= 2 && ex.sentence.includes(stem)),
+  );
+  return (matched.length > 0 ? matched : pool).slice(0, 2);
+}
+
+/**
+ * Reverse lookup: Chinese -> Korean via Youdao Longchao-CK / CK / WebTrans,
+ * enriched with KrDict (actual pronunciation, Hanja, TOPIK grade) or Wiktionary.
+ */
+export async function lookupZhToKorean(
+  query: string,
+  options: LookupOptions = {},
+): Promise<{ results: LookupResult[]; statuses: SourceStatus[] }> {
+  const base = resolveDictApiBase(options.dictProxyBaseUrl);
+  const statuses: SourceStatus[] = [];
+
+  let data: Record<string, unknown>;
+  try {
+    const url = `${base}/youdao/jsonapi?le=ko&q=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(url, {}, 4500);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    data = (await res.json()) as Record<string, unknown>;
+  } catch (err) {
+    statuses.push({ name: '有道中韩', ok: false, error: String(err) });
+    return { results: [], statuses };
+  }
+
+  const candidates: ZhToKoCandidate[] = [];
+  const seen = new Set<string>();
+  const globalExamples: LookupExample[] = [];
+
+  const pushCandidate = (c: ZhToKoCandidate) => {
+    const key = c.term.replace(/\s+/g, '');
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(c);
+  };
+
+  // 1. Longchao-CK (《龙朝中韩词典》): clean POS, Korean expressions & sentence pairs
+  const longchao = data['longchao-ck'] as {
+    dataList?: Array<{
+      pos?: string;
+      meanings?: {
+        sense?: Array<{
+          pos?: string;
+          trs?: Array<{
+            pos?: string;
+            tr?: string;
+            sentences?: Array<{ ko?: string; cn?: string }>;
+          }>;
+        }>;
+      };
+    }>;
+  } | undefined;
+
+  for (const dl of longchao?.dataList ?? []) {
+    for (const s of dl.meanings?.sense ?? []) {
+      for (const tr of s.trs ?? []) {
+        const pos = tr.pos || s.pos || dl.pos;
+        const lineEx: LookupExample[] = [];
+        for (const sent of tr.sentences ?? []) {
+          if (sent.ko && /[\uAC00-\uD7AF]/.test(sent.ko)) {
+            const ex: LookupExample = {
+              sentence: stripHtmlTags(sent.ko),
+              translation: sent.cn ? stripHtmlTags(sent.cn) : undefined,
+              source: '龙朝中韩',
+            };
+            lineEx.push(ex);
+            if (globalExamples.length < 8 && !globalExamples.some((g) => g.sentence === ex.sentence)) {
+              globalExamples.push(ex);
+            }
+          }
+        }
+        if (tr.tr) {
+          for (const cand of parseKoreanCandidateLine(tr.tr, pos, '龙朝中韩', lineEx)) {
+            pushCandidate(cand);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Modern CK (现代韩中中韩词典)
+  const ck = data.ck as {
+    word?: Array<{
+      trs?: Array<{
+        pos?: string;
+        tr?: Array<{
+          l?: { i?: string[] };
+          exam?: {
+            i?: Array<{
+              f?: { l?: { i?: string[] | string } };
+              n?: { l?: { i?: string[] | string } };
+            }>;
+          };
+        }>;
+      }>;
+    }>;
+  } | undefined;
+
+  const flattenStr = (v?: string[] | string): string =>
+    Array.isArray(v) ? v.join('') : typeof v === 'string' ? v : '';
+
+  for (const group of ck?.word?.[0]?.trs ?? []) {
+    const pos = group.pos;
+    for (const tr of group.tr ?? []) {
+      const lineEx: LookupExample[] = [];
+      for (const exItem of tr.exam?.i ?? []) {
+        const koSent = stripHtmlTags(flattenStr(exItem.n?.l?.i));
+        const zhSent = stripHtmlTags(flattenStr(exItem.f?.l?.i));
+        if (koSent && /[\uAC00-\uD7AF]/.test(koSent)) {
+          const ex: LookupExample = {
+            sentence: koSent,
+            translation: zhSent || undefined,
+            source: '有道中韩',
+          };
+          lineEx.push(ex);
+          if (globalExamples.length < 8 && !globalExamples.some((g) => g.sentence === ex.sentence)) {
+            globalExamples.push(ex);
+          }
+        }
+      }
+      for (const line of tr.l?.i ?? []) {
+        for (const cand of parseKoreanCandidateLine(String(line), pos, '有道中韩', lineEx)) {
+          pushCandidate(cand);
+        }
+      }
+    }
+  }
+
+  // 3. Fallback to web_trans (great for phrases like 好久不见 -> 오랜만이다)
+  if (candidates.length === 0) {
+    const webTrans = data.web_trans as {
+      'web-translation'?: Array<{
+        '@same'?: string;
+        trans?: Array<{ value?: string }>;
+      }>;
+    } | undefined;
+    const wtList = webTrans?.['web-translation'] ?? [];
+    const exactWt = wtList.find((w) => w['@same'] === 'true') ?? wtList[0];
+    for (const t of exactWt?.trans?.slice(0, 4) ?? []) {
+      if (t.value) {
+        for (const cand of parseKoreanCandidateLine(t.value, undefined, '有道中韩', [])) {
+          pushCandidate(cand);
+        }
+      }
+    }
+  }
+
+  // 4. Bilingual sentences (SWAPPED: sentence-translation is Korean, sentence is Chinese!)
+  const blng = data.blng_sents_part as {
+    'sentence-pair'?: Array<{ sentence?: string; 'sentence-translation'?: string }>;
+  } | undefined;
+  for (const sp of blng?.['sentence-pair'] ?? []) {
+    const koSent = sp['sentence-translation'] ? stripHtmlTags(sp['sentence-translation']) : '';
+    const zhSent = sp.sentence ? stripHtmlTags(sp.sentence) : undefined;
+    if (koSent && /[\uAC00-\uD7AF]/.test(koSent) && globalExamples.length < 8) {
+      if (!globalExamples.some((g) => g.sentence === koSent)) {
+        globalExamples.push({ sentence: koSent, translation: zhSent, source: '双语例句' });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    statuses.push({ name: '有道中韩', ok: false, error: '无直接匹配' });
+    return { results: [], statuses };
+  }
+
+  statuses.push({ name: '有道中韩', ok: true });
+
+  const selected = candidates.slice(0, 4);
+  const apiKey = options.krdictApiKey?.trim();
+
+  // Enrich top 3 single-word candidates with KrDict (if configured) or Wiktionary
+  const enrichTargets = selected.slice(0, 3);
+  let krdictEnrichedAny = false;
+
+  const enrichResults = await Promise.allSettled(
+    enrichTargets.map(async (cand) => {
+      if (cand.term.includes(' ') || cand.term.length > 10) return null;
+      if (apiKey) {
+        const list = await fetchKrDictKo(cand.term, apiKey, base);
+        return (
+          list.find((r) => r.term === cand.term) ??
+          list.find((r) => r.term.replace(/-/g, '') === cand.term) ??
+          list[0] ??
+          null
+        );
+      }
+      const wiki = await fetchWiktionaryKo(cand.term, base);
+      return wiki;
+    }),
+  );
+
+  const results: LookupResult[] = selected.map((cand, idx) => {
+    const settled = idx < enrichResults.length ? enrichResults[idx] : null;
+    const krItem =
+      apiKey && settled && settled.status === 'fulfilled' && settled.value && 'meta' in settled.value
+        ? (settled.value as LookupResult)
+        : null;
+    const wikiItem =
+      !apiKey && settled && settled.status === 'fulfilled' && settled.value && !('meta' in settled.value)
+        ? (settled.value as ParsedWiktionaryKo)
+        : null;
+
+    if (krItem) krdictEnrichedAny = true;
+
+    const krMeta = krItem ? (krItem.meta as KoMeta) : null;
+    const sources = [cand.sourceName];
+    if (krItem) sources.push('国立国语院');
+    else if (wikiItem) sources.push('Wiktionary');
+
+    const badges = ['中→韩', ...(krItem?.badges ?? [])];
+    const nuanceNote = cand.nuance ? `语境：${cand.nuance}` : undefined;
+    const meaningParts: string[] = [query.trim()];
+    if (krItem?.meaning && !krItem.meaning.includes(query.trim())) {
+      meaningParts.push(krItem.meaning.split('；').slice(0, 2).join('；'));
+    }
+
+    const secondaryMeanings = [
+      ...(nuanceNote ? [nuanceNote] : []),
+      ...(krItem?.secondaryMeanings?.slice(0, 2) ?? wikiItem?.enDefs.slice(0, 2) ?? []),
+    ];
+
+    const meta: KoMeta = {
+      baseForm: krMeta?.baseForm || cand.term,
+      actualPronunciation: krMeta?.actualPronunciation || wikiItem?.pronunciation,
+      hanja: krMeta?.hanja || wikiItem?.hanja,
+      pos: krMeta?.pos || cand.pos || wikiItem?.pos,
+    };
+
+    const exPool = [...cand.examples, ...globalExamples];
+
+    return {
+      id: `zh2ko-${cand.term}-${idx}`,
+      lang: 'ko',
+      term: cand.term,
+      meaning: meaningParts.join('；'),
+      secondaryMeanings: secondaryMeanings.length > 0 ? secondaryMeanings : undefined,
+      audioUrls: [`https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(cand.term)}&le=ko`],
+      examples: pickKoreanExamples(cand.term, exPool),
+      sources,
+      common: krItem?.common,
+      badges,
+      meta,
+    };
+  });
+
+  if (apiKey) {
+    statuses.push({ name: '国立国语院', ok: krdictEnrichedAny, error: krdictEnrichedAny ? undefined : '未补全' });
+  }
+
+  return { results, statuses };
+}

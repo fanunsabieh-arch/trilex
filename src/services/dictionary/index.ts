@@ -1,10 +1,10 @@
 import { getCachedDictLookup, setCachedDictLookup } from '../../db/database';
 import type { Lang } from '../../types/vocab';
-import { normalizeTerm } from '../../utils/langUtils';
-import { lookupEnglish } from './enAdapter';
-import { lookupJapanese } from './jaAdapter';
-import { lookupKorean } from './koAdapter';
-import type { LookupOptions, LookupResponse } from './types';
+import { detectInputScript, looksClearlyChinese, normalizeTerm } from '../../utils/langUtils';
+import { lookupEnglish, lookupZhToEnglish } from './enAdapter';
+import { lookupJapanese, lookupZhToJapanese } from './jaAdapter';
+import { lookupKorean, lookupZhToKorean } from './koAdapter';
+import type { LookupDirection, LookupOptions, LookupResponse } from './types';
 
 export * from './aiAdapter';
 export * from './http';
@@ -19,10 +19,12 @@ export async function lookupOnlineDictionary(
   options: LookupOptions = {},
 ): Promise<LookupResponse> {
   const cleanQuery = query.trim();
+  const requestedDir = options.direction ?? 'auto';
   if (!cleanQuery) {
     return {
       query: '',
       lang,
+      direction: 'foreign-to-zh',
       results: [],
       sourceStatuses: [],
       fromCache: false,
@@ -31,7 +33,7 @@ export async function lookupOnlineDictionary(
   }
 
   const keySuffix = lang === 'ko' && options.krdictApiKey?.trim() ? ':krdict2' : '';
-  const cacheKey = `${lang}:${normalizeTerm(cleanQuery, lang)}${keySuffix}`;
+  const cacheKey = `v2:${lang}:${requestedDir}:${normalizeTerm(cleanQuery, lang)}${keySuffix}`;
 
   if (!options.bypassCache) {
     const mem = memoryCache.get(cacheKey);
@@ -39,22 +41,65 @@ export async function lookupOnlineDictionary(
       return { ...mem, fromCache: true };
     }
     const dbCached = await getCachedDictLookup<LookupResponse>(cacheKey, CACHE_TTL_MS);
-    if (dbCached && dbCached.results.length > 0) {
+    if (dbCached && dbCached.results.length > 0 && dbCached.direction) {
       memoryCache.set(cacheKey, dbCached);
       return { ...dbCached, fromCache: true };
     }
   }
 
-  const { results, statuses } =
-    lang === 'en'
-      ? await lookupEnglish(cleanQuery, options)
-      : lang === 'ja'
-        ? await lookupJapanese(cleanQuery, options)
-        : await lookupKorean(cleanQuery, options);
+  const script = detectInputScript(cleanQuery);
+  let resolvedDirection: LookupDirection = 'foreign-to-zh';
+  let results: LookupResponse['results'] = [];
+  let statuses: LookupResponse['sourceStatuses'] = [];
+
+  const runReverse = async () => {
+    resolvedDirection = 'zh-to-foreign';
+    const res =
+      lang === 'en'
+        ? await lookupZhToEnglish(cleanQuery, options)
+        : lang === 'ja'
+          ? await lookupZhToJapanese(cleanQuery, options)
+          : await lookupZhToKorean(cleanQuery, options);
+    results = res.results;
+    statuses = res.statuses;
+  };
+
+  const runForward = async () => {
+    resolvedDirection = 'foreign-to-zh';
+    const res =
+      lang === 'en'
+        ? await lookupEnglish(cleanQuery, options)
+        : lang === 'ja'
+          ? await lookupJapanese(cleanQuery, options)
+          : await lookupKorean(cleanQuery, options);
+    results = res.results;
+    statuses = res.statuses;
+  };
+
+  if (requestedDir === 'zh-to-foreign') {
+    await runReverse();
+  } else if (requestedDir === 'foreign-to-zh') {
+    await runForward();
+  } else if (script === 'hanzi') {
+    if (lang === 'en' || lang === 'ko') {
+      await runReverse();
+    } else if (looksClearlyChinese(cleanQuery)) {
+      await runReverse();
+    } else {
+      // Shared Hanzi/Kanji in Japanese mode: try JA->ZH first; if no Japanese headword matches, seamlessly fall back to ZH->JA!
+      await runForward();
+      if (results.length === 0) {
+        await runReverse();
+      }
+    }
+  } else {
+    await runForward();
+  }
 
   const response: LookupResponse = {
     query: cleanQuery,
     lang,
+    direction: resolvedDirection,
     results,
     sourceStatuses: statuses,
     fromCache: false,

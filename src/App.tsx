@@ -36,10 +36,12 @@ import {
   type VocabItem,
 } from './types/vocab';
 import {
+  detectInputScript,
   detectLanguage,
   getLocalDayKey,
   isIosSafariNonStandalone,
   LANG_CONFIG,
+  looksClearlyChinese,
 } from './utils/langUtils';
 
 type TabId = 'review' | 'inbox' | 'library' | 'stats';
@@ -202,17 +204,23 @@ export default function App() {
       return;
     }
     if (!searchManualLock) {
-      const detected = detectLanguage(val, { defaultKanjiToJa: true });
+      // Only auto-switch on explicit foreign script (Kana / Hangul / Latin).
+      // Pure Hanzi preserves the user's chosen target language (JA / EN / KO) for ZH -> Foreign lookup!
+      const detected = detectLanguage(val, { defaultKanjiToJa: false });
       if (detected) {
         setSearchLang(detected);
         setSearchAutoLang(detected);
+      } else {
+        setSearchAutoLang(null);
       }
     }
   };
 
   const handleSearchManualLang = (nextLang: Lang) => {
     setSearchLang(nextLang);
-    setSearchManualLock(searchQuery.trim().length > 0);
+    // Lock against auto-detection only while non-empty foreign text is currently in the input
+    const script = detectInputScript(searchQuery);
+    setSearchManualLock(script === 'ja' || script === 'en' || script === 'ko');
     setSearchAutoLang(null);
   };
 
@@ -299,6 +307,10 @@ export default function App() {
   }, []);
 
   const searchLangCfg = LANG_CONFIG[searchLang];
+  const searchInputScript = detectInputScript(searchQuery);
+  const searchPillIsReverseZh =
+    searchInputScript === 'hanzi' &&
+    (searchLang === 'en' || searchLang === 'ko' || looksClearlyChinese(searchQuery));
 
   return (
     <div className="app-shell bg-[var(--bg-base)] text-[var(--text-primary)]">
@@ -393,11 +405,11 @@ export default function App() {
                         setSearchSubmitCounter((c) => c + 1);
                       }
                     }}
-                    placeholder="查日/英/韩词典或搜词库..."
+                    placeholder="查日/英/韩，或输中文译外文..."
                     autoComplete="off"
                     autoCorrect="off"
                     spellCheck={false}
-                    className={`${searchLangCfg.fontClass} h-10 w-full rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-16 pl-10 text-sm text-[var(--text-primary)] placeholder:font-zh placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--border-strong)] focus:outline-none`}
+                    className={`${searchLangCfg.fontClass} h-10 w-full rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-20 pl-10 text-sm text-[var(--text-primary)] placeholder:font-zh placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--border-strong)] focus:outline-none`}
                   />
 
                   <div className="absolute right-2 flex items-center gap-1.5">
@@ -421,7 +433,7 @@ export default function App() {
                       </kbd>
                     )}
 
-                    {/* Current detected/selected lang pill */}
+                    {/* Current detected/selected target lang pill */}
                     <button
                       type="button"
                       onClick={() => {
@@ -429,15 +441,19 @@ export default function App() {
                         handleSearchManualLang(next);
                         setSearchOpen(true);
                       }}
-                      title="点击切换查词主语种"
+                      title={
+                        searchPillIsReverseZh
+                          ? `当前：中译${searchLangCfg.zhName} · 点击切换目标语种`
+                          : '点击切换查词/翻译目标语种'
+                      }
                       style={{
                         color: searchLangCfg.accentVar,
                         backgroundColor: searchLangCfg.softVar,
                         borderColor: searchLangCfg.borderVar,
                       }}
-                      className="flex h-6 min-w-6 items-center justify-center rounded-lg border px-1.5 text-[11px] font-bold leading-none active:scale-95"
+                      className="flex h-6 min-w-6 items-center justify-center rounded-lg border px-1.5 text-[11px] font-bold leading-none whitespace-nowrap active:scale-95"
                     >
-                      {searchLangCfg.shortLabel}
+                      {searchPillIsReverseZh ? `→${searchLangCfg.shortLabel}` : searchLangCfg.shortLabel}
                     </button>
                   </div>
                 </div>

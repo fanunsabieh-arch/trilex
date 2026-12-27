@@ -383,3 +383,108 @@ export async function breakdownTextWithAi(
     model,
   };
 }
+
+export interface ZhTranslateAiResult {
+  naturalSentence?: string;
+  naturalSentenceReading?: string;
+  usageNote?: string;
+  items: LookupResult[];
+  model: string;
+}
+
+/**
+ * Reverse AI lookup (manual trigger): translates a Chinese word, phrase, or sentence
+ * into 2-4 idiomatic target-language expressions with full language-specific metadata,
+ * usage/register nuance comparisons, and {{cloze}} example sentences.
+ */
+export async function translateZhWithAi(
+  zhQuery: string,
+  targetLang: Lang,
+  settings: Pick<AppSettings, 'aiBaseUrl' | 'aiApiKey' | 'aiModel'>,
+): Promise<ZhTranslateAiResult> {
+  const targetName = targetLang === 'ja' ? '日语' : targetLang === 'en' ? '英语' : '韩语';
+  const isSentence = zhQuery.trim().length >= 8 || /[，。？！、,.?!]/.test(zhQuery);
+
+  const systemPrompt = `你是一位精通中文与${targetName}地道表达的双语词典专家。用户会输入一个中文词、口语短语或中文整句，希望译成最地道自然的${targetName}表达并收入生词本。
+请严格只输出一个合法 JSON 对象（不要任何多余文字或解释）：
+{
+  "naturalSentence": "${isSentence ? `整句中文最自然地道的${targetName}翻译` : `如输入是短语/句子则给出完整${targetName}译句，单词可留空字符串`}",
+  "naturalSentenceReading": "${targetLang === 'ja' ? '如果 naturalSentence 非空，给出平假名读音提示，否则留空' : ''}",
+  "usageNote": "1-2句中文，简明对比下面几个${targetName}表达在口语/书面语或使用场合上的核心差异",
+  "items": [
+    {
+      "term": "最常用地道的${targetName}标准词条原形（单词或高频短语）",
+      "meaning": "简洁中文释义（保留用户输入的中文核心意思，并括号标注该词特有语感，如：尴尬的（偏场面不自然））",
+      "nuanceNote": "简短使用场合/语气说明（中文，1句）",
+      "exampleSentence": "一条自然地道、包含 {{目标词}} 挖空标记的${targetName}例句",
+      "exampleTranslation": "例句中文翻译",
+      "meta": { ... }
+    }
+  ]
+}
+要求：
+1. items 返回 2 到 4 个母语者真正高频使用的地道${targetName}表达（按最常用优先排序，避免生硬直译）。
+2. 每条 item 的 meta 字段必须严格满足：${getLangMetaPromptSpec(targetLang)}`;
+
+  const { parsed, model } = await callOpenAiJson(
+    settings,
+    systemPrompt,
+    `请将以下中文地道译为${targetName}（targetLang=${targetLang}）：${zhQuery.trim()}`,
+    30000,
+  );
+
+  const naturalSentence = parsed.naturalSentence ? String(parsed.naturalSentence).trim() : undefined;
+  const naturalSentenceReading = parsed.naturalSentenceReading
+    ? String(parsed.naturalSentenceReading).trim()
+    : undefined;
+  const usageNote = parsed.usageNote ? String(parsed.usageNote).trim() : undefined;
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+
+  const dirBadge = targetLang === 'ja' ? 'AI 中→日' : targetLang === 'en' ? 'AI 中→英' : 'AI 中→韩';
+
+  const items: LookupResult[] = rawItems
+    .slice(0, 4)
+    .map((entry, idx): LookupResult | null => {
+      if (!entry || typeof entry !== 'object') return null;
+      const obj = entry as Record<string, unknown>;
+      const term = String(obj.term || '').trim();
+      if (!term) return null;
+
+      const meaning = String(obj.meaning || zhQuery.trim()).trim();
+      const nuanceNote = obj.nuanceNote ? String(obj.nuanceNote).trim() : undefined;
+      const exampleSentence = obj.exampleSentence ? String(obj.exampleSentence).trim() : '';
+      const exampleTranslation = obj.exampleTranslation
+        ? String(obj.exampleTranslation).trim()
+        : undefined;
+      const rawMeta = (obj.meta && typeof obj.meta === 'object'
+        ? obj.meta
+        : {}) as Record<string, unknown>;
+
+      const meta = parseMetaFromAi(targetLang, rawMeta, term, nuanceNote);
+
+      return {
+        id: `ai-zh2${targetLang}-${term}-${idx}-${Date.now()}`,
+        lang: targetLang,
+        term,
+        meaning,
+        secondaryMeanings: nuanceNote ? [nuanceNote] : undefined,
+        audioUrls: [],
+        examples: exampleSentence
+          ? [{ sentence: exampleSentence, translation: exampleTranslation, source: 'AI 地道译词' }]
+          : [],
+        sources: [`AI · ${model}`],
+        badges: [dirBadge],
+        meta,
+        isAi: true,
+      };
+    })
+    .filter((x): x is LookupResult => x !== null);
+
+  return {
+    naturalSentence: naturalSentence || undefined,
+    naturalSentenceReading: naturalSentenceReading || undefined,
+    usageNote: usageNote || undefined,
+    items,
+    model,
+  };
+}

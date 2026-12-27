@@ -27,9 +27,12 @@ export interface SourceStatus {
   error?: string;
 }
 
+export type LookupDirection = 'foreign-to-zh' | 'zh-to-foreign';
+
 export interface LookupResponse {
   query: string;
   lang: Lang;
+  direction: LookupDirection;
   results: LookupResult[];
   sourceStatuses: SourceStatus[];
   fromCache: boolean;
@@ -40,6 +43,7 @@ export interface LookupOptions {
   krdictApiKey?: string;
   dictProxyBaseUrl?: string;
   bypassCache?: boolean;
+  direction?: LookupDirection | 'auto';
 }
 
 export interface ExternalDictLink {
@@ -47,8 +51,49 @@ export interface ExternalDictLink {
   url: string;
 }
 
-export function getExternalDictLinks(lang: Lang, query: string): ExternalDictLink[] {
+export function getExternalDictLinks(
+  lang: Lang,
+  query: string,
+  direction: LookupDirection = 'foreign-to-zh',
+): ExternalDictLink[] {
   const q = encodeURIComponent(query.trim());
+  if (direction === 'zh-to-foreign') {
+    if (lang === 'en') {
+      return [
+        {
+          label: '剑桥汉英',
+          url: `https://dictionary.cambridge.org/dictionary/chinese-simplified-english/${q}`,
+        },
+        {
+          label: '有道词典',
+          url: `https://www.youdao.com/result?word=${q}&lang=en`,
+        },
+      ];
+    }
+    if (lang === 'ja') {
+      return [
+        {
+          label: 'Weblio 中日',
+          url: `https://cjjc.weblio.jp/content/${q}`,
+        },
+        {
+          label: '有道汉日',
+          url: `https://www.youdao.com/result?word=${q}&lang=ja`,
+        },
+      ];
+    }
+    return [
+      {
+        label: 'Naver 中韩词典',
+        url: `https://zh.dict.naver.com/#/search?query=${q}`,
+      },
+      {
+        label: '有道中韩',
+        url: `https://www.youdao.com/result?word=${q}&lang=ko`,
+      },
+    ];
+  }
+
   if (lang === 'en') {
     return [
       {
