@@ -1,5 +1,11 @@
 import type { KoMeta } from '../../types/vocab';
-import { fetchWithTimeout, resolveDictApiBase, stripHtmlTags } from './http';
+import {
+  fetchDualPath,
+  fetchResilient,
+  formatShortFetchError,
+  resolveDictApiBase,
+  stripHtmlTags,
+} from './http';
 import type { LookupExample, LookupOptions, LookupResult, SourceStatus } from './types';
 
 function xmlText(parent: Element, tagName: string): string {
@@ -49,8 +55,15 @@ async function fetchKrDictKo(
   base: string,
 ): Promise<LookupResult[]> {
   // KrDict Open API strictly requires num between 10 and 100 (values < 10 fail with error 103!)
-  const url = `${base}/krdict/api/search?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&translated=y&trans_lang=11&num=10`;
-  const res = await fetchWithTimeout(url, {}, 6500);
+  // Try direct browser GET first (CORS simple request, cuts out overseas proxy hop),
+  // then seamlessly fall back to the Cloudflare Worker proxy with generous mobile patience.
+  const qs = `key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&translated=y&trans_lang=11&num=10`;
+  const directUrl = `https://krdict.korean.go.kr/api/search?${qs}`;
+  const proxyUrl = `${base}/krdict/api/search?${qs}`;
+  const res = await fetchDualPath(directUrl, proxyUrl, {}, {
+    directTimeoutMs: 7500,
+    proxyTimeoutMs: 11500,
+  });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const xmlTextBody = await res.text();
 
@@ -129,7 +142,7 @@ interface ParsedYoudaoKo {
 
 async function fetchYoudaoKo(query: string, base: string): Promise<ParsedYoudaoKo | null> {
   const url = `${base}/youdao/jsonapi?le=ko&q=${encodeURIComponent(query)}`;
-  const res = await fetchWithTimeout(url, {}, 4000);
+  const res = await fetchResilient(url, {}, 8500, 1);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as Record<string, unknown>;
 
@@ -215,8 +228,15 @@ interface ParsedWiktionaryKo {
 }
 
 async function fetchWiktionaryKo(query: string, base: string): Promise<ParsedWiktionaryKo | null> {
-  const url = `${base}/wiktionary/api/v1/entries/ko/${encodeURIComponent(query)}`;
-  const res = await fetchWithTimeout(url, {}, 4000);
+  const slug = encodeURIComponent(query);
+  const directUrl = `https://freedictionaryapi.com/api/v1/entries/ko/${slug}`;
+  const proxyUrl = `${base}/wiktionary/api/v1/entries/ko/${slug}`;
+  const res = await fetchDualPath(directUrl, proxyUrl, {}, {
+    directTimeoutMs: 6500,
+    proxyTimeoutMs: 8500,
+    staggerRaceMs: 2200,
+  });
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as {
     word?: string;
@@ -300,19 +320,23 @@ export async function lookupKorean(
 
     const krErr =
       krRes.status === 'rejected'
-        ? (krRes.reason as Error)?.message || String(krRes.reason)
-        : '无收录词条';
+        ? formatShortFetchError(krRes.reason)
+        : '未收录';
     statuses.push({ name: '国立国语院', ok: false, error: krErr });
 
     // KrDict failed or had no entry: fall back seamlessly to Youdao + Wiktionary
     let wiki: ParsedWiktionaryKo | null = null;
     try {
       wiki = await fetchWiktionaryKo(query, base);
-      statuses.push({ name: 'Wiktionary', ok: Boolean(wiki) });
+      if (wiki || !youdao) {
+        statuses.push({ name: 'Wiktionary', ok: Boolean(wiki), error: wiki ? undefined : '未收录' });
+      }
     } catch (e) {
-      statuses.push({ name: 'Wiktionary', ok: false, error: String(e) });
+      if (!youdao) {
+        statuses.push({ name: 'Wiktionary', ok: false, error: formatShortFetchError(e) });
+      }
     }
-    statuses.push({ name: '有道韩汉', ok: Boolean(youdao) });
+    statuses.push({ name: '有道韩汉', ok: Boolean(youdao), error: youdao ? undefined : '未收录' });
 
     if (!youdao && !wiki) return { results: [], statuses };
     return { results: [buildFallbackKoResult(query, youdao, wiki)], statuses };
@@ -327,17 +351,19 @@ export async function lookupKorean(
   let youdao: ParsedYoudaoKo | null = null;
   if (youdaoRes.status === 'fulfilled') {
     youdao = youdaoRes.value;
-    statuses.push({ name: '有道韩汉', ok: Boolean(youdao) });
+    statuses.push({ name: '有道韩汉', ok: Boolean(youdao), error: youdao ? undefined : '未收录' });
   } else {
-    statuses.push({ name: '有道韩汉', ok: false, error: String(youdaoRes.reason) });
+    statuses.push({ name: '有道韩汉', ok: false, error: formatShortFetchError(youdaoRes.reason) });
   }
 
   let wiki: ParsedWiktionaryKo | null = null;
   if (wikiRes.status === 'fulfilled') {
     wiki = wikiRes.value;
-    statuses.push({ name: 'Wiktionary', ok: Boolean(wiki) });
-  } else {
-    statuses.push({ name: 'Wiktionary', ok: false, error: String(wikiRes.reason) });
+    if (wiki || !youdao) {
+      statuses.push({ name: 'Wiktionary', ok: Boolean(wiki), error: wiki ? undefined : '未收录' });
+    }
+  } else if (!youdao) {
+    statuses.push({ name: 'Wiktionary', ok: false, error: formatShortFetchError(wikiRes.reason) });
   }
 
   if (!youdao && !wiki) {
@@ -450,11 +476,11 @@ export async function lookupZhToKorean(
   let data: Record<string, unknown>;
   try {
     const url = `${base}/youdao/jsonapi?le=ko&q=${encodeURIComponent(query)}`;
-    const res = await fetchWithTimeout(url, {}, 4500);
+    const res = await fetchResilient(url, {}, 8500, 1);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     data = (await res.json()) as Record<string, unknown>;
   } catch (err) {
-    statuses.push({ name: '有道中韩', ok: false, error: String(err) });
+    statuses.push({ name: '有道中韩', ok: false, error: formatShortFetchError(err) });
     return { results: [], statuses };
   }
 
@@ -604,8 +630,8 @@ export async function lookupZhToKorean(
   const selected = candidates.slice(0, 4);
   const apiKey = options.krdictApiKey?.trim();
 
-  // Enrich top 3 single-word candidates with KrDict (if configured) or Wiktionary
-  const enrichTargets = selected.slice(0, 3);
+  // Enrich top 2 single-word candidates gently so KrDict isn't congested by simultaneous requests
+  const enrichTargets = selected.slice(0, 2);
   let krdictEnrichedAny = false;
 
   const enrichResults = await Promise.allSettled(

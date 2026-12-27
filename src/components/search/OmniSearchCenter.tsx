@@ -246,7 +246,7 @@ export function OmniSearchCenter({
     }
 
     const reqId = ++requestIdRef.current;
-    const delayMs = submitCounter > 0 ? 0 : 400;
+    const delayMs = submitCounter > 0 ? 0 : 500;
 
     const timer = window.setTimeout(async () => {
       setLookupState((prev) => ({
@@ -987,7 +987,7 @@ export function OmniSearchCenter({
                         />
                         {s.name}
                         {!s.ok &&
-                          (s.name === '国立国语院' && s.error && !s.error.startsWith('Error') && s.error.length <= 16
+                          (s.error && !s.error.startsWith('Error') && s.error.length <= 14
                             ? ` (${s.error})`
                             : ' (已降级)')}
                       </span>

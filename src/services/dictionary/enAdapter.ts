@@ -1,5 +1,11 @@
 import type { EnMeta } from '../../types/vocab';
-import { fetchWithTimeout, resolveDictApiBase, stripHtmlTags } from './http';
+import {
+  fetchDualPath,
+  fetchResilient,
+  formatShortFetchError,
+  resolveDictApiBase,
+  stripHtmlTags,
+} from './http';
 import type { LookupExample, LookupOptions, LookupResult, SourceStatus } from './types';
 
 function inferRegister(text: string): EnMeta['register'] {
@@ -32,7 +38,7 @@ interface ParsedYoudaoEn {
 
 async function fetchYoudaoEn(query: string, base: string): Promise<ParsedYoudaoEn | null> {
   const url = `${base}/youdao/jsonapi?q=${encodeURIComponent(query)}`;
-  const res = await fetchWithTimeout(url, {}, 4000);
+  const res = await fetchResilient(url, {}, 8500, 1);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as Record<string, unknown>;
 
@@ -208,7 +214,7 @@ async function fetchYoudaoEn(query: string, base: string): Promise<ParsedYoudaoE
   };
 }
 
-interface ParsedFreeDict {
+interface ParsedWiktionaryEn {
   term: string;
   phonetic?: string;
   audioUrls: string[];
@@ -217,56 +223,73 @@ interface ParsedFreeDict {
   synonyms: string[];
 }
 
-async function fetchFreeDictEn(query: string, base: string): Promise<ParsedFreeDict | null> {
-  const url = `${base}/freedict/api/v2/entries/en/${encodeURIComponent(query)}`;
-  const res = await fetchWithTimeout(url, {}, 4000);
+/**
+ * Secondary English dictionary via Wiktionary (freedictionaryapi.com),
+ * which natively supports CORS and avoids api.dictionaryapi.dev's Cloudflare 403 challenge.
+ */
+async function fetchWiktionaryEn(query: string, base: string): Promise<ParsedWiktionaryEn | null> {
+  const slug = encodeURIComponent(query.trim().toLowerCase());
+  const directUrl = `https://freedictionaryapi.com/api/v1/entries/en/${slug}`;
+  const proxyUrl = `${base}/wiktionary/api/v1/entries/en/${slug}`;
+  const res = await fetchDualPath(directUrl, proxyUrl, {}, {
+    directTimeoutMs: 6500,
+    proxyTimeoutMs: 8500,
+    staggerRaceMs: 2200,
+  });
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const arr = (await res.json()) as Array<{
+  const data = (await res.json()) as {
     word?: string;
-    phonetic?: string;
-    phonetics?: Array<{ text?: string; audio?: string }>;
-    meanings?: Array<{
+    entries?: Array<{
       partOfSpeech?: string;
-      synonyms?: string[];
-      definitions?: Array<{ definition?: string; example?: string }>;
+      pronunciations?: Array<{ type?: string; text?: string; tags?: string[] }>;
+      senses?: Array<{
+        definition?: string;
+        examples?: string[];
+        synonyms?: string[];
+      }>;
     }>;
-  }>;
+  };
 
-  if (!Array.isArray(arr) || arr.length === 0) return null;
-  const entry = arr[0];
+  if (!data.entries || data.entries.length === 0) return null;
 
-  const audioUrls: string[] = [];
-  let phonetic = normalizeIpa(entry.phonetic);
-  for (const ph of entry.phonetics ?? []) {
-    if (!phonetic && ph.text) phonetic = normalizeIpa(ph.text);
-    if (ph.audio && !audioUrls.includes(ph.audio)) {
-      audioUrls.push(ph.audio.startsWith('//') ? `https:${ph.audio}` : ph.audio);
-    }
-  }
-
+  let phonetic: string | undefined;
   const eeMeanings: string[] = [];
   const examples: LookupExample[] = [];
   const synonyms: string[] = [];
 
-  for (const m of entry.meanings ?? []) {
-    const pos = m.partOfSpeech ? `${m.partOfSpeech}. ` : '';
-    for (const s of m.synonyms ?? []) {
-      if (synonyms.length < 5 && !synonyms.includes(s)) synonyms.push(s);
+  for (const entry of data.entries.slice(0, 3)) {
+    if (!phonetic) {
+      const usPron = entry.pronunciations?.find((p) =>
+        p.tags?.some((t) => /american|us/i.test(t)),
+      );
+      const anyIpa = usPron ?? entry.pronunciations?.find((p) => p.type === 'ipa') ?? entry.pronunciations?.[0];
+      if (anyIpa?.text) phonetic = normalizeIpa(anyIpa.text);
     }
-    for (const def of m.definitions ?? []) {
-      if (def.definition && eeMeanings.length < 4) {
-        eeMeanings.push(`${pos}${def.definition}`);
+
+    const pos = entry.partOfSpeech ? `${entry.partOfSpeech}. ` : '';
+    for (const s of entry.senses ?? []) {
+      if (s.definition && eeMeanings.length < 4) {
+        eeMeanings.push(`${pos}${stripHtmlTags(s.definition)}`);
       }
-      if (def.example && examples.length < 3) {
-        examples.push({ sentence: def.example, source: 'FreeDict' });
+      for (const ex of s.examples ?? []) {
+        const cleanEx = stripHtmlTags(ex);
+        if (cleanEx && examples.length < 3 && !examples.some((e) => e.sentence === cleanEx)) {
+          examples.push({ sentence: cleanEx, source: 'Wiktionary' });
+        }
+      }
+      for (const syn of s.synonyms ?? []) {
+        if (syn && synonyms.length < 5 && !synonyms.includes(syn)) synonyms.push(syn);
       }
     }
   }
 
+  if (eeMeanings.length === 0 && !phonetic) return null;
+
   return {
-    term: entry.word || query.trim(),
+    term: data.word || query.trim(),
     phonetic,
-    audioUrls,
+    audioUrls: [],
     eeMeanings,
     examples,
     synonyms,
@@ -280,45 +303,47 @@ export async function lookupEnglish(
   const base = resolveDictApiBase(options.dictProxyBaseUrl);
   const statuses: SourceStatus[] = [];
 
-  const [youdaoRes, freeDictRes] = await Promise.allSettled([
+  const [youdaoRes, wikiRes] = await Promise.allSettled([
     fetchYoudaoEn(query, base),
-    fetchFreeDictEn(query, base),
+    fetchWiktionaryEn(query, base),
   ]);
 
   let youdao: ParsedYoudaoEn | null = null;
   if (youdaoRes.status === 'fulfilled') {
     youdao = youdaoRes.value;
-    statuses.push({ name: '有道词典', ok: Boolean(youdao) });
+    statuses.push({ name: '有道词典', ok: Boolean(youdao), error: youdao ? undefined : '未收录' });
   } else {
-    statuses.push({ name: '有道词典', ok: false, error: String(youdaoRes.reason) });
+    statuses.push({ name: '有道词典', ok: false, error: formatShortFetchError(youdaoRes.reason) });
   }
 
-  let freeDict: ParsedFreeDict | null = null;
-  if (freeDictRes.status === 'fulfilled') {
-    freeDict = freeDictRes.value;
-    statuses.push({ name: 'FreeDict', ok: Boolean(freeDict) });
-  } else {
-    statuses.push({ name: 'FreeDict', ok: false, error: String(freeDictRes.reason) });
+  let wiki: ParsedWiktionaryEn | null = null;
+  if (wikiRes.status === 'fulfilled') {
+    wiki = wikiRes.value;
+    if (wiki || !youdao) {
+      statuses.push({ name: 'Wiktionary', ok: Boolean(wiki), error: wiki ? undefined : '未收录' });
+    }
+  } else if (!youdao) {
+    statuses.push({ name: 'Wiktionary', ok: false, error: formatShortFetchError(wikiRes.reason) });
   }
 
-  if (!youdao && !freeDict) {
+  if (!youdao && !wiki) {
     return { results: [], statuses };
   }
 
   const sources: string[] = [];
   if (youdao) sources.push('有道词典');
-  if (freeDict) sources.push('FreeDict');
+  if (wiki) sources.push('Wiktionary');
 
   const audioUrls = Array.from(
-    new Set([...(freeDict?.audioUrls ?? []), ...(youdao?.audioUrls ?? [])]),
+    new Set([...(wiki?.audioUrls ?? []), ...(youdao?.audioUrls ?? [])]),
   );
 
   const secondaryMeanings = Array.from(
-    new Set([...(freeDict?.eeMeanings ?? []), ...(youdao?.eeMeanings ?? [])]),
+    new Set([...(wiki?.eeMeanings ?? []), ...(youdao?.eeMeanings ?? [])]),
   ).slice(0, 4);
 
   const examples: LookupExample[] = [];
-  for (const ex of [...(youdao?.examples ?? []), ...(freeDict?.examples ?? [])]) {
+  for (const ex of [...(youdao?.examples ?? []), ...(wiki?.examples ?? [])]) {
     if (!examples.some((e) => e.sentence === ex.sentence) && examples.length < 3) {
       examples.push(ex);
     }
@@ -327,25 +352,25 @@ export async function lookupEnglish(
   const primaryMeaning =
     youdao && youdao.zhMeanings.length > 0
       ? youdao.zhMeanings.slice(0, 3).join('；')
-      : freeDict?.eeMeanings[0] ?? '';
+      : wiki?.eeMeanings[0] ?? '';
 
   const nuance =
     youdao?.nuance ??
-    (freeDict && freeDict.synonyms.length > 0
-      ? `近义词：${freeDict.synonyms.join(', ')}`
+    (wiki && wiki.synonyms.length > 0
+      ? `近义词：${wiki.synonyms.join(', ')}`
       : undefined);
 
   const meta: EnMeta = {
-    phonetic: freeDict?.phonetic || youdao?.phonetic,
+    phonetic: youdao?.phonetic || wiki?.phonetic,
     collocations: youdao?.collocations ?? [],
     register: youdao?.register ?? 'neutral',
     nuance,
   };
 
   const result: LookupResult = {
-    id: `en-${(youdao?.term || freeDict?.term || query).toLowerCase()}`,
+    id: `en-${(youdao?.term || wiki?.term || query).toLowerCase()}`,
     lang: 'en',
-    term: youdao?.term || freeDict?.term || query.trim(),
+    term: youdao?.term || wiki?.term || query.trim(),
     meaning: primaryMeaning,
     secondaryMeanings,
     audioUrls,
@@ -404,11 +429,11 @@ export async function lookupZhToEnglish(
   let data: Record<string, unknown>;
   try {
     const url = `${base}/youdao/jsonapi?q=${encodeURIComponent(query)}`;
-    const res = await fetchWithTimeout(url, {}, 4500);
+    const res = await fetchResilient(url, {}, 8500, 1);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     data = (await res.json()) as Record<string, unknown>;
   } catch (err) {
-    statuses.push({ name: '有道汉英', ok: false, error: String(err) });
+    statuses.push({ name: '有道汉英', ok: false, error: formatShortFetchError(err) });
     return { results: [], statuses };
   }
 

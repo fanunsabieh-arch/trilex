@@ -1,6 +1,12 @@
 import type { JaMeta } from '../../types/vocab';
 import { formatPitchBadge, splitJapaneseMorae } from '../../utils/langUtils';
-import { fetchWithTimeout, resolveDictApiBase, stripHtmlTags } from './http';
+import {
+  fetchDualPath,
+  fetchResilient,
+  formatShortFetchError,
+  resolveDictApiBase,
+  stripHtmlTags,
+} from './http';
 import type { LookupExample, LookupOptions, LookupResult, SourceStatus } from './types';
 
 interface JotobaPitchPart {
@@ -99,7 +105,7 @@ interface ParsedYoudaoJa {
 
 async function fetchYoudaoJa(query: string, base: string): Promise<ParsedYoudaoJa | null> {
   const url = `${base}/youdao/jsonapi?le=jap&q=${encodeURIComponent(query)}`;
-  const res = await fetchWithTimeout(url, {}, 4000);
+  const res = await fetchResilient(url, {}, 8500, 1);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as Record<string, unknown>;
 
@@ -188,15 +194,17 @@ async function fetchYoudaoJa(query: string, base: string): Promise<ParsedYoudaoJ
 }
 
 async function fetchJotobaJa(query: string, base: string): Promise<LookupResult[]> {
-  const url = `${base}/jotoba/api/search/words`;
-  const res = await fetchWithTimeout(
-    url,
+  const directUrl = 'https://jotoba.de/api/search/words';
+  const proxyUrl = `${base}/jotoba/api/search/words`;
+  const res = await fetchDualPath(
+    directUrl,
+    proxyUrl,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, language: 'English', no_english: false }),
     },
-    4000,
+    { directTimeoutMs: 7500, proxyTimeoutMs: 9500, staggerRaceMs: 2600 },
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as { words?: JotobaWord[] };
@@ -245,7 +253,7 @@ async function fetchJotobaJa(query: string, base: string): Promise<LookupResult[
 
 async function fetchJishoJa(query: string, base: string): Promise<LookupResult[]> {
   const url = `${base}/jisho/api/v1/search/words?keyword=${encodeURIComponent(query)}`;
-  const res = await fetchWithTimeout(url, {}, 4000);
+  const res = await fetchResilient(url, {}, 7000, 0);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as {
     data?: Array<{
@@ -316,24 +324,26 @@ export async function lookupJapanese(
     statuses.push({
       name: 'Jotoba',
       ok: false,
-      error: jotobaRes.status === 'rejected' ? String(jotobaRes.reason) : '无匹配',
+      error: jotobaRes.status === 'rejected' ? formatShortFetchError(jotobaRes.reason) : '未收录',
     });
     // Fallback to Jisho
     try {
       const jishoResults = await fetchJishoJa(query, base);
       primaryResults = jishoResults;
-      statuses.push({ name: 'Jisho', ok: jishoResults.length > 0 });
-    } catch (err) {
-      statuses.push({ name: 'Jisho', ok: false, error: String(err) });
+      if (jishoResults.length > 0) {
+        statuses.push({ name: 'Jisho', ok: true });
+      }
+    } catch {
+      // Jisho often blocks datacenter IPs (525/403); degrade silently when Youdao still covers the word
     }
   }
 
   let youdao: ParsedYoudaoJa | null = null;
   if (youdaoRes.status === 'fulfilled') {
     youdao = youdaoRes.value;
-    statuses.push({ name: '有道日汉', ok: Boolean(youdao) });
+    statuses.push({ name: '有道日汉', ok: Boolean(youdao), error: youdao ? undefined : '未收录' });
   } else {
-    statuses.push({ name: '有道日汉', ok: false, error: String(youdaoRes.reason) });
+    statuses.push({ name: '有道日汉', ok: false, error: formatShortFetchError(youdaoRes.reason) });
   }
 
   // Smart deconjugation enrichment: if user searched an inflected form (e.g. 食べなかった)
@@ -499,7 +509,7 @@ function pickJaExamples(term: string, reading: string, pool: LookupExample[]): L
 async function fetchEnglishBridgeTopWord(query: string, base: string): Promise<string | null> {
   try {
     const url = `${base}/youdao/jsonapi?q=${encodeURIComponent(query)}`;
-    const res = await fetchWithTimeout(url, {}, 3000);
+    const res = await fetchResilient(url, {}, 5000, 0);
     if (!res.ok) return null;
     const data = (await res.json()) as Record<string, unknown>;
     const ce = data.ce as {
@@ -553,11 +563,11 @@ export async function lookupZhToJapanese(
   let data: Record<string, unknown>;
   try {
     const url = `${base}/youdao/jsonapi?le=jap&q=${encodeURIComponent(query)}`;
-    const res = await fetchWithTimeout(url, {}, 4500);
+    const res = await fetchResilient(url, {}, 8500, 1);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     data = (await res.json()) as Record<string, unknown>;
   } catch (err) {
-    statuses.push({ name: '有道汉日', ok: false, error: String(err) });
+    statuses.push({ name: '有道汉日', ok: false, error: formatShortFetchError(err) });
     return { results: [], statuses };
   }
 
