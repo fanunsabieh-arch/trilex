@@ -33,7 +33,7 @@ export async function lookupOnlineDictionary(
   }
 
   const keySuffix = lang === 'ko' && options.krdictApiKey?.trim() ? ':krdict2' : '';
-  const cacheKey = `v2:${lang}:${requestedDir}:${normalizeTerm(cleanQuery, lang)}${keySuffix}`;
+  const cacheKey = `v3:${lang}:${requestedDir}:${normalizeTerm(cleanQuery, lang)}${keySuffix}`;
 
   if (!options.bypassCache) {
     const mem = memoryCache.get(cacheKey);

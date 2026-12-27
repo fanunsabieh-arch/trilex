@@ -625,8 +625,9 @@ export async function lookupZhToJapanese(
             .replace(/^[…・〜～]+|[…・〜～]+$/g, '')
             .replace(/[（(][^）)]*[）)]/g, '')
             .trim();
-          // Skip long explanatory clauses with commas (e.g. "状態、境遇、立場が苦しい")
+          // Skip long explanatory clauses with commas (e.g. "状態、境遇、立場が苦しい") or prose negations ("正常でない")
           if (!text || /[、,]/.test(text) || text.length > 12) continue;
+          if (/(?:でない|ではない|ていない|ではないか)$/.test(text)) continue;
           if (!hasJapaneseKana(text) && !/[\u4E00-\u9FFF]/.test(text)) continue;
           // Skip pure Chinese identical to query if it has no kana and wasn't confirmed by JC
           if (text === query.trim() && !hasJapaneseKana(text) && !jcWord?.origin) continue;
@@ -688,9 +689,10 @@ export async function lookupZhToJapanese(
   const hasYoudaoHits = candidates.length > 0;
   statuses.push({ name: '有道汉日', ok: hasYoudaoHits, error: hasYoudaoHits ? undefined : '无直接词条' });
 
-  // 5. Smart English-bridge Jotoba supplement: when Youdao CJ yields < 2 concise words (e.g. 尴尬 -> awkward -> 気まずい)
+  // 5. Smart English-bridge Jotoba supplement: when no direct Japanese Kanji cognate (JC) matched
+  // and CJ yields <= 2 concise candidates (e.g. 尴尬 -> awkward -> 気まずい), bridge via English -> Jotoba!
   let jotobaBridgeUsed = false;
-  if (candidates.length < 2 && query.trim().length <= 6) {
+  if (!jcWord?.origin && candidates.length <= 2 && query.trim().length <= 4) {
     const enWord = await fetchEnglishBridgeTopWord(query.trim(), base);
     if (enWord) {
       try {

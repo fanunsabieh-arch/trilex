@@ -230,6 +230,13 @@ export function OmniSearchCenter({
   }, [exactMatch, lookupState.response, allItems, lang]);
 
   const primaryLocalHit = exactMatch ?? lemmaMatch;
+  const visibleRelatedMatches = useMemo(
+    () =>
+      primaryLocalHit
+        ? relatedMatches.filter((m) => m.id !== primaryLocalHit.id)
+        : relatedMatches,
+    [primaryLocalHit, relatedMatches],
+  );
 
   // Layer 2: Debounced 400ms (or instant on Enter) online multi-source lookup
   useEffect(() => {
@@ -623,87 +630,41 @@ export function OmniSearchCenter({
       <div className="scroll-touch flex-1 overflow-y-auto overscroll-y-contain">
         <div className="mx-auto max-w-2xl space-y-4 px-4 pt-3 pb-10">
           {/* Language Switcher (acts as Target Language in ZH -> Foreign mode) + Manual Capture Shortcut */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-                {LANG_ORDER.map((l) => {
-                  const c = LANG_CONFIG[l];
-                  const active = lang === l;
-                  return (
-                    <button
-                      key={l}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onChangeLang(l)}
-                      style={
-                        active
-                          ? {
-                              backgroundColor: c.softVar,
-                              borderColor: c.borderVar,
-                              color: c.accentVar,
-                            }
-                          : undefined
-                      }
-                      className={`h-7 rounded-lg border px-2.5 text-xs font-semibold transition ${
-                        active
-                          ? ''
-                          : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <span lang={c.htmlLang} className={c.fontClass}>
-                        {c.nativeName}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {inputScript === 'hanzi' && trimmedQuery && (
-                lang === 'ja' ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+              {LANG_ORDER.map((l) => {
+                const c = LANG_CONFIG[l];
+                const active = lang === l;
+                return (
                   <button
+                    key={l}
                     type="button"
-                    onClick={() =>
-                      setJaDirOverride({
-                        query: trimmedQuery,
-                        dir: isReverseZh ? 'foreign-to-zh' : 'zh-to-foreign',
-                      })
-                    }
-                    title="汉字词条可在「中译日」与「日语查词」之间一键切换"
+                    aria-pressed={active}
+                    onClick={() => onChangeLang(l)}
                     style={
-                      isReverseZh
+                      active
                         ? {
-                            backgroundColor: cfg.softVar,
-                            borderColor: cfg.borderVar,
-                            color: cfg.accentVar,
+                            backgroundColor: c.softVar,
+                            borderColor: c.borderVar,
+                            color: c.accentVar,
                           }
                         : undefined
                     }
-                    className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-semibold transition active:scale-95 ${
-                      isReverseZh
+                    className={`h-7 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition ${
+                      active
                         ? ''
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <ArrowLeftRight className="h-3 w-3" />
-                    {isReverseZh ? '中 → 日' : '日 → 中'}
+                    <span lang={c.htmlLang} className={c.fontClass}>
+                      {c.nativeName}
+                    </span>
                   </button>
-                ) : (
-                  <span
-                    style={{
-                      backgroundColor: cfg.softVar,
-                      borderColor: cfg.borderVar,
-                      color: cfg.accentVar,
-                    }}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold"
-                  >
-                    <Languages className="h-3 w-3" />
-                    中 → {cfg.shortLabel}
-                  </span>
-                )
-              )}
+                );
+              })}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {autoDetectedLang && trimmedQuery && (
                 <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] sm:inline-flex">
                   <Sparkles className="h-3 w-3 text-amber-400" />
@@ -727,7 +688,7 @@ export function OmniSearchCenter({
                         },
                   )
                 }
-                className="inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
+                className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] active:scale-95 hover:text-[var(--text-primary)]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 手动录入
@@ -757,7 +718,7 @@ export function OmniSearchCenter({
           ) : (
             <>
               {/* ================= LAYER 1: LOCAL VAULT HIT ================= */}
-              {(primaryLocalHit || relatedMatches.length > 0) && (
+              {(primaryLocalHit || visibleRelatedMatches.length > 0) && (
                 <section aria-label="我的词库命中" className="space-y-2.5">
                   <div className="flex items-center gap-1.5 px-0.5 text-xs font-semibold text-[var(--text-secondary)]">
                     <Database className="h-3.5 w-3.5 text-amber-400" />
@@ -851,9 +812,9 @@ export function OmniSearchCenter({
                     </div>
                   )}
 
-                  {relatedMatches.length > 0 && (
+                  {visibleRelatedMatches.length > 0 && (
                     <div className="space-y-1.5">
-                      {relatedMatches.map((item) => {
+                      {visibleRelatedMatches.map((item) => {
                         const c = LANG_CONFIG[item.lang];
                         return (
                           <button
@@ -865,15 +826,15 @@ export function OmniSearchCenter({
                             }}
                             className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left transition active:scale-[0.99] hover:border-[var(--border-strong)]"
                           >
-                            <div className="flex min-w-0 items-center gap-2">
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
                               <LangBadge lang={item.lang} size="xs" />
                               <span
                                 lang={c.htmlLang}
-                                className={`${c.fontClass} truncate text-sm font-semibold text-[var(--text-primary)]`}
+                                className={`${c.fontClass} max-w-[46%] shrink-0 truncate text-sm font-semibold text-[var(--text-primary)]`}
                               >
                                 {item.term}
                               </span>
-                              <span className="font-zh truncate text-xs text-[var(--text-secondary)]">
+                              <span className="font-zh min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">
                                 {item.meaning}
                               </span>
                             </div>
@@ -892,16 +853,43 @@ export function OmniSearchCenter({
               <section aria-label="在线词典查询结果" className="space-y-3">
                 {/* Online Lookup Header & AI Deep Parse Action */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
-                    <BookMarked className="h-3.5 w-3.5" style={{ color: cfg.accentVar }} />
-                    <span>
-                      {isReverseZh
-                        ? `中译${cfg.shortLabel}词典（中 → ${cfg.zhName}）`
-                        : `在线词典（${cfg.zhName}）`}
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <BookMarked className="h-3.5 w-3.5 shrink-0" style={{ color: cfg.accentVar }} />
+                    <span className="whitespace-nowrap">
+                      {isReverseZh ? `中 → ${cfg.zhName}` : `在线词典（${cfg.zhName}）`}
                     </span>
+                    {inputScript === 'hanzi' && lang === 'ja' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setJaDirOverride({
+                            query: trimmedQuery,
+                            dir: isReverseZh ? 'foreign-to-zh' : 'zh-to-foreign',
+                          })
+                        }
+                        title="汉字词条可在「中译日」与「日语查词」之间一键切换"
+                        style={
+                          isReverseZh
+                            ? {
+                                backgroundColor: cfg.softVar,
+                                borderColor: cfg.borderVar,
+                                color: cfg.accentVar,
+                              }
+                            : undefined
+                        }
+                        className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[10px] font-semibold transition active:scale-95 ${
+                          isReverseZh
+                            ? ''
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <ArrowLeftRight className="h-2.5 w-2.5" />
+                        {isReverseZh ? '切日译中' : '切中译日'}
+                      </button>
+                    )}
                     {lookupState.response?.fromCache && (
                       <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-                        24h 缓存
+                        缓存
                       </span>
                     )}
                     {!lookupState.loading && lookupState.response && (
