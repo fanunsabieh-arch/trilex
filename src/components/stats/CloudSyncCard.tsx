@@ -1,20 +1,32 @@
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   Cloud,
   CloudOff,
+  Copy,
+  KeyRound,
   Loader2,
   LogIn,
   LogOut,
   Mail,
+  Plus,
   RefreshCw,
+  RotateCw,
   Settings2,
   ShieldAlert,
+  Trash2,
   UserPlus,
+  X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { isForbiddenServiceKey } from '../../config/supabaseConfig';
+import {
+  isMuseRpcMissingError,
+  type ApiTokenRecord,
+  type CreatedApiToken,
+} from '../../services/museApi';
 import type { AppSettings } from '../../types/vocab';
 
 export interface CloudSyncState {
@@ -36,6 +48,10 @@ interface CloudSyncCardProps {
   onSignUp: (email: string, password: string) => Promise<{ needsEmailConfirm: boolean }>;
   onSignOut: () => Promise<void>;
   onSyncNow: () => Promise<boolean>;
+  onListApiTokens: () => Promise<ApiTokenRecord[]>;
+  onCreateApiToken: (label: string) => Promise<CreatedApiToken>;
+  onRevokeApiToken: (tokenId: string) => Promise<boolean>;
+  onNotify: (text: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
 function formatSyncTime(ts: number): string {
@@ -46,6 +62,19 @@ function formatSyncTime(ts: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+function formatTokenDateTime(iso: string | null): string {
+  if (!iso) return '尚未使用';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso;
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${day} ${hh}:${mm}`;
+}
+
 export function CloudSyncCard({
   cloud,
   settings,
@@ -54,6 +83,10 @@ export function CloudSyncCard({
   onSignUp,
   onSignOut,
   onSyncNow,
+  onListApiTokens,
+  onCreateApiToken,
+  onRevokeApiToken,
+  onNotify,
 }: CloudSyncCardProps) {
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
@@ -66,6 +99,165 @@ export function CloudSyncCard({
   const [urlDraft, setUrlDraft] = useState(settings.supabaseUrl ?? '');
   const [keyDraft, setKeyDraft] = useState(settings.supabaseAnonKey ?? '');
   const [configError, setConfigError] = useState<string | null>(null);
+
+  // Muse API Token Management (logged-in only; plaintext kept strictly in volatile React memory)
+  const [tokens, setTokens] = useState<ApiTokenRecord[]>([]);
+  const [tokensLoading, setTokensLoading] = useState(false);
+  const [tokensError, setTokensError] = useState<string | null>(null);
+  const [tokenLabel, setTokenLabel] = useState('Muse');
+  const [tokenBusy, setTokenBusy] = useState<'create' | 'regenerate' | string | null>(null);
+  const [revealedToken, setRevealedToken] = useState<CreatedApiToken | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
+
+  const loggedInUserId = cloud.user?.id ?? null;
+
+  const refreshTokens = useCallback(async () => {
+    if (!loggedInUserId) return;
+    setTokensLoading(true);
+    setTokensError(null);
+    try {
+      const list = await onListApiTokens();
+      setTokens(list);
+    } catch (err) {
+      const msg = (err as Error).message || '获取令牌失败';
+      setTokensError(
+        isMuseRpcMissingError(msg)
+          ? '尚未在 Supabase 初始化 Muse API，请先在 SQL Editor 执行 supabase_muse_api.sql 后点击刷新。'
+          : msg,
+      );
+    } finally {
+      setTokensLoading(false);
+    }
+  }, [loggedInUserId, onListApiTokens]);
+
+  useEffect(() => {
+    if (!loggedInUserId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await onListApiTokens();
+        if (!cancelled) {
+          setTokens(list);
+          setTokensError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const msg = (err as Error).message || '获取令牌失败';
+          setTokensError(
+            isMuseRpcMissingError(msg)
+              ? '尚未在 Supabase 初始化 Muse API，请先在 SQL Editor 执行 supabase_muse_api.sql 后点击刷新。'
+              : msg,
+          );
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loggedInUserId, onListApiTokens]);
+
+  const activeTokens = tokens.filter((t) => !t.is_revoked);
+
+  const handleCreateToken = async () => {
+    setTokenBusy('create');
+    setTokensError(null);
+    setCopiedToken(false);
+    try {
+      const created = await onCreateApiToken(tokenLabel.trim() || 'Muse');
+      setRevealedToken(created);
+      await refreshTokens();
+      onNotify('已生成 Muse API 令牌，请立即复制保存', 'success');
+    } catch (err) {
+      const msg = (err as Error).message || '生成令牌失败';
+      setTokensError(
+        isMuseRpcMissingError(msg)
+          ? '尚未在 Supabase 初始化 Muse API，请先执行 supabase_muse_api.sql。'
+          : msg,
+      );
+    } finally {
+      setTokenBusy(null);
+    }
+  };
+
+  const handleRegenerateToken = async () => {
+    const label = tokenLabel.trim() || activeTokens[0]?.label || 'Muse';
+    const toRevoke = activeTokens.filter((t) => t.label === label);
+    const fallbackToRevoke = toRevoke.length > 0 ? toRevoke : activeTokens.slice(0, 1);
+
+    setTokenBusy('regenerate');
+    setTokensError(null);
+    setCopiedToken(false);
+    try {
+      // Create new token first so a failure never leaves the user without a working token
+      const created = await onCreateApiToken(label);
+      for (const old of fallbackToRevoke) {
+        try {
+          await onRevokeApiToken(old.id);
+        } catch {
+          // Continue even if an old token was already revoked
+        }
+      }
+      setRevealedToken(created);
+      await refreshTokens();
+      onNotify('已重新生成令牌并吊销旧令牌，请立即复制保存', 'success');
+    } catch (err) {
+      const msg = (err as Error).message || '重新生成令牌失败';
+      setTokensError(
+        isMuseRpcMissingError(msg)
+          ? '尚未在 Supabase 初始化 Muse API，请先执行 supabase_muse_api.sql。'
+          : msg,
+      );
+    } finally {
+      setTokenBusy(null);
+    }
+  };
+
+  const handleRevokeToken = async (token: ApiTokenRecord) => {
+    setTokenBusy(token.id);
+    setTokensError(null);
+    try {
+      await onRevokeApiToken(token.id);
+      if (revealedToken?.id === token.id) {
+        setRevealedToken(null);
+      }
+      await refreshTokens();
+      onNotify(`已吊销令牌「${token.label}」`, 'info');
+    } catch (err) {
+      setTokensError((err as Error).message || '吊销令牌失败');
+    } finally {
+      setTokenBusy(null);
+    }
+  };
+
+  const handleCopyRevealedToken = async () => {
+    if (!revealedToken) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(revealedToken.token);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = revealedToken.token;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      setCopiedToken(true);
+      onNotify('已复制明文令牌，请妥善保管', 'success');
+      window.setTimeout(() => setCopiedToken(false), 2400);
+    } catch {
+      onNotify('复制失败，请长按手动选择复制', 'warning');
+    }
+  };
+
+  const handleSignOutClick = async () => {
+    setRevealedToken(null);
+    setTokens([]);
+    setTokensError(null);
+    await onSignOut();
+  };
 
   const handleSaveConfig = () => {
     const u = urlDraft.trim();
@@ -194,50 +386,218 @@ export function CloudSyncCard({
         </div>
       )}
 
-      {/* Logged-In Account Panel */}
+      {/* Logged-In Account Panel + Muse API Token Section */}
       {cloud.user ? (
-        <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                <Mail className="h-3.5 w-3.5 shrink-0 text-[var(--en-accent)]" />
-                <span className="truncate" data-testid="cloud-user-email">
-                  {cloud.user.email}
-                </span>
+        <div className="space-y-3">
+          <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <Mail className="h-3.5 w-3.5 shrink-0 text-[var(--en-accent)]" />
+                  <span className="truncate" data-testid="cloud-user-email">
+                    {cloud.user.email}
+                  </span>
+                </div>
+                <p className="font-zh mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  {cloud.lastSyncAt
+                    ? `最近同步：${formatSyncTime(cloud.lastSyncAt)}`
+                    : '已接入云端词库（支持离线复习与外部 AI 写入）'}
+                  {cloud.pendingCount > 0 ? ` · 离线队列 ${cloud.pendingCount} 条` : ''}
+                </p>
               </div>
-              <p className="font-zh mt-0.5 text-[11px] text-[var(--text-muted)]">
-                {cloud.lastSyncAt
-                  ? `最近同步：${formatSyncTime(cloud.lastSyncAt)}`
-                  : '已接入云端词库（支持离线复习与外部 AI 写入）'}
-                {cloud.pendingCount > 0 ? ` · 离线队列 ${cloud.pendingCount} 条` : ''}
+            </div>
+
+            {cloud.errorMessage && (
+              <p className="font-zh rounded-xl bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+                {cloud.errorMessage}
               </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={cloud.status === 'syncing'}
+                onClick={() => void onSyncNow()}
+                className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] transition active:scale-95 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${cloud.status === 'syncing' ? 'animate-spin' : ''}`} />
+                立即同步
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOutClick()}
+                className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-secondary)] transition active:scale-95 hover:text-rose-400"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                退出登录
+              </button>
             </div>
           </div>
 
-          {cloud.errorMessage && (
-            <p className="font-zh rounded-xl bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
-              {cloud.errorMessage}
-            </p>
-          )}
+          {/* Muse API Direct Ingestion Section (ONLY rendered while logged in) */}
+          <div
+            data-testid="muse-api-section"
+            className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                <KeyRound className="h-3.5 w-3.5 text-violet-400" />
+                Muse API 入库
+              </div>
+              <button
+                type="button"
+                disabled={tokensLoading}
+                onClick={() => void refreshTokens()}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${tokensLoading ? 'animate-spin' : ''}`} />
+                刷新
+              </button>
+            </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={cloud.status === 'syncing'}
-              onClick={() => void onSyncNow()}
-              className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] transition active:scale-95 disabled:opacity-60"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${cloud.status === 'syncing' ? 'animate-spin' : ''}`} />
-              立即同步
-            </button>
-            <button
-              type="button"
-              onClick={() => void onSignOut()}
-              className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-secondary)] transition active:scale-95 hover:text-rose-400"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              退出登录
-            </button>
+            <p className="font-zh text-[11px] leading-relaxed text-[var(--text-muted)]">
+              生成个人专用令牌供 Muse 批量直写生词到你的云端词库（数据库仅存 SHA-256 哈希，随时可吊销）。
+            </p>
+
+            {/* Label Input + Generate / Regenerate Buttons */}
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                maxLength={64}
+                value={tokenLabel}
+                onChange={(e) => setTokenLabel(e.target.value)}
+                placeholder="令牌标签（如 Muse）"
+                aria-label="令牌标签"
+                className="min-w-[120px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--en-border)] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={tokenBusy !== null}
+                onClick={() => void handleCreateToken()}
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-xl bg-[var(--en-accent)] px-3 text-xs font-semibold text-white transition active:scale-95 disabled:opacity-60"
+              >
+                {tokenBusy === 'create' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5" />
+                )}
+                生成令牌
+              </button>
+              {activeTokens.length > 0 && (
+                <button
+                  type="button"
+                  disabled={tokenBusy !== null}
+                  onClick={() => void handleRegenerateToken()}
+                  title="生成新令牌并自动吊销旧的有效令牌"
+                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-primary)] transition active:scale-95 disabled:opacity-60"
+                >
+                  {tokenBusy === 'regenerate' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCw className="h-3.5 w-3.5" />
+                  )}
+                  重新生成
+                </button>
+              )}
+            </div>
+
+            {/* One-Time Plaintext Token Display */}
+            {revealedToken && (
+              <div
+                data-testid="muse-token-reveal"
+                className="animate-fade-in space-y-2 rounded-2xl border border-amber-500/45 bg-amber-500/10 p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-1.5 text-[11px] font-semibold text-amber-300">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>只显示这一次，不要发到公开场合（关闭或刷新页面后无法再次查看）</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRevealedToken(null)}
+                    aria-label="隐藏明文令牌"
+                    className="rounded-lg p-1 text-amber-300/80 hover:text-amber-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <code
+                    data-testid="muse-token-plaintext"
+                    className="font-mono-tech min-w-0 flex-1 overflow-x-auto rounded-xl border border-amber-500/30 bg-[var(--bg-base)] px-2.5 py-2 text-[11px] break-all text-[var(--text-primary)] select-all"
+                  >
+                    {revealedToken.token}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyRevealedToken()}
+                    className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl bg-amber-500 px-3 text-xs font-semibold text-zinc-950 transition active:scale-95"
+                  >
+                    {copiedToken ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedToken ? '已复制' : '复制'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {tokensError && (
+              <p className="font-zh rounded-xl bg-rose-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-rose-300">
+                {tokensError}
+              </p>
+            )}
+
+            {/* Token List */}
+            {tokens.length > 0 ? (
+              <div className="space-y-1.5" data-testid="muse-token-list">
+                {tokens.map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                          {t.label}
+                        </span>
+                        {t.is_revoked ? (
+                          <span className="rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                            已吊销
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
+                            有效
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-mono-tech mt-0.5 text-[10px] text-[var(--text-muted)]">
+                        创建 {formatTokenDateTime(t.created_at)} · 最近使用 {formatTokenDateTime(t.last_used_at)}
+                      </p>
+                    </div>
+                    {!t.is_revoked && (
+                      <button
+                        type="button"
+                        disabled={tokenBusy !== null}
+                        onClick={() => void handleRevokeToken(t)}
+                        data-testid="revoke-token-btn"
+                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 text-[11px] font-semibold text-rose-400 transition active:scale-95 disabled:opacity-50"
+                      >
+                        {tokenBusy === t.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                        吊销
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : !tokensLoading && !tokensError ? (
+              <p className="font-zh rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-2 text-center text-[11px] text-[var(--text-muted)]">
+                暂无 Muse API 令牌，点击上方「生成令牌」即可创建
+              </p>
+            ) : null}
           </div>
         </div>
       ) : cloud.configured && !cloud.keyRejected ? (

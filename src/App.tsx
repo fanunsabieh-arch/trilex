@@ -38,6 +38,12 @@ import {
 } from './db/database';
 import { isCardDue } from './services/fsrsService';
 import {
+  completePendingMuseWords,
+  createApiToken,
+  listApiTokens,
+  revokeApiToken,
+} from './services/museApi';
+import {
   enqueueMutationForUser,
   flushPendingSyncQueue,
   getLastCloudSyncAt,
@@ -230,6 +236,20 @@ export default function App() {
   const syncInFlightRef = useRef(false);
   const bootstrappedUserRef = useRef<string | null>(null);
   const lastPullTsRef = useRef(0);
+  const settingsRef = useRef<AppSettings>(settings);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const triggerMuseAutoCompletion = useCallback(() => {
+    void completePendingMuseWords(settingsRef.current).then((res) => {
+      if (res.completed > 0) {
+        bumpNowTick();
+        notify(`已自动补全 ${res.completed} 个外部新词的词典字段`, 'info');
+      }
+    });
+  }, [bumpNowTick, notify]);
 
   const bootstrapUserSync = useCallback(
     async (userId: string, showMigrationToast: boolean) => {
@@ -263,6 +283,7 @@ export default function App() {
           bumpNowTick();
         }
         lastPullTsRef.current = Date.now();
+        triggerMuseAutoCompletion();
       } catch (err) {
         const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
         setCloudStatus(offline ? 'offline' : 'error');
@@ -271,7 +292,7 @@ export default function App() {
         syncInFlightRef.current = false;
       }
     },
-    [supabaseClient, bumpNowTick, notify],
+    [supabaseClient, bumpNowTick, notify, triggerMuseAutoCompletion],
   );
 
   const syncCloudNow = useCallback(
@@ -300,6 +321,7 @@ export default function App() {
         if (!options?.silent) {
           notify(`云端同步完成（共 ${res.total} 词）`, 'success');
         }
+        triggerMuseAutoCompletion();
         return true;
       } catch (err) {
         const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -313,7 +335,7 @@ export default function App() {
         syncInFlightRef.current = false;
       }
     },
-    [supabaseClient, cloudUserId, bumpNowTick, notify],
+    [supabaseClient, cloudUserId, bumpNowTick, notify, triggerMuseAutoCompletion],
   );
 
   // Restore persisted Supabase Auth session & listen to auth changes
@@ -463,6 +485,31 @@ export default function App() {
     notify('已退出云端账号，已切回本地模式', 'info');
   }, [supabaseClient, cloudUserId, notify]);
 
+  const handleListApiTokens = useCallback(async () => {
+    if (!supabaseClient || !cloudUserId) return [];
+    return listApiTokens(supabaseClient);
+  }, [supabaseClient, cloudUserId]);
+
+  const handleCreateApiToken = useCallback(
+    async (label: string) => {
+      if (!supabaseClient || !cloudUserId) {
+        throw new Error('请先登录后再生成 API 令牌');
+      }
+      return createApiToken(supabaseClient, label);
+    },
+    [supabaseClient, cloudUserId],
+  );
+
+  const handleRevokeApiToken = useCallback(
+    async (tokenId: string) => {
+      if (!supabaseClient || !cloudUserId) {
+        throw new Error('请先登录');
+      }
+      return revokeApiToken(supabaseClient, tokenId);
+    },
+    [supabaseClient, cloudUserId],
+  );
+
   const cloudSyncState: CloudSyncState = useMemo(
     () => ({
       configured: Boolean(supabaseConfig.url && supabaseConfig.anonKey),
@@ -494,8 +541,8 @@ export default function App() {
     [allItems, currentDetailId],
   );
 
-  // Derived badge counters
-  const { totalDue, inboxCount, todayReviewedByLang } = useMemo(() => {
+  // Derived badge counters (todayTotalReviewed uses the exact same reviewLogs definition as Stats)
+  const { totalDue, inboxCount, todayReviewedByLang, todayTotalReviewed } = useMemo(() => {
     let due = 0;
     let inbox = 0;
     for (const item of allItems) {
@@ -511,7 +558,12 @@ export default function App() {
       }
     }
 
-    return { totalDue: due, inboxCount: inbox, todayReviewedByLang: byLang };
+    return {
+      totalDue: due,
+      inboxCount: inbox,
+      todayReviewedByLang: byLang,
+      todayTotalReviewed: byLang.ja + byLang.en + byLang.ko,
+    };
   }, [allItems, reviewLogs, nowTick]);
 
   const focusOmniSearch = useCallback(
@@ -904,6 +956,7 @@ export default function App() {
                   onChangeLang={setActiveLang}
                   allItems={allItems}
                   todayReviewedByLang={todayReviewedByLang}
+                  todayTotalReviewed={todayTotalReviewed}
                   nowTick={nowTick}
                   onBumpNowTick={bumpNowTick}
                   settings={settings}
@@ -955,6 +1008,9 @@ export default function App() {
                   onCloudSignUp={handleCloudSignUp}
                   onCloudSignOut={handleCloudSignOut}
                   onCloudSyncNow={() => syncCloudNow({ silent: false, force: true })}
+                  onListApiTokens={handleListApiTokens}
+                  onCreateApiToken={handleCreateApiToken}
+                  onRevokeApiToken={handleRevokeApiToken}
                   onNotify={notify}
                 />
               )}

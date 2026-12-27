@@ -399,6 +399,9 @@ export async function updateVocabItem(
       linkedIds: nextLinkedIds,
       updatedAt: now,
     };
+    if (!updatedItem.needs_completion && 'needs_completion' in updatedItem) {
+      delete updatedItem.needs_completion;
+    }
 
     await db.vocab.put(updatedItem);
 

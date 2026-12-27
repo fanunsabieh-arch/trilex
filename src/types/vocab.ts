@@ -55,6 +55,8 @@ export interface VocabItem {
   };
   createdAt: number;
   updatedAt: number;
+  /** Marked true by external API minimal inserts (e.g. Muse) until dictionary/AI enrichment completes */
+  needs_completion?: boolean;
 }
 
 export type FsrsRating = 1 | 2 | 3 | 4;

@@ -25,6 +25,7 @@ import {
   resetDemoData,
 } from '../../db/database';
 import { isCardDue } from '../../services/fsrsService';
+import type { ApiTokenRecord, CreatedApiToken } from '../../services/museApi';
 import { getVoiceDiagnostics, speakText, type VoiceDiagnostic } from '../../services/ttsService';
 import type { AppSettings, Lang, ReviewLogEntry, VocabItem } from '../../types/vocab';
 import { getLocalDayKey, LANG_CONFIG, LANG_ORDER } from '../../utils/langUtils';
@@ -42,6 +43,9 @@ interface StatsSettingsViewProps {
   onCloudSignUp: (email: string, password: string) => Promise<{ needsEmailConfirm: boolean }>;
   onCloudSignOut: () => Promise<void>;
   onCloudSyncNow: () => Promise<boolean>;
+  onListApiTokens: () => Promise<ApiTokenRecord[]>;
+  onCreateApiToken: (label: string) => Promise<CreatedApiToken>;
+  onRevokeApiToken: (tokenId: string) => Promise<boolean>;
   onNotify: (text: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -69,6 +73,9 @@ export function StatsSettingsView({
   onCloudSignUp,
   onCloudSignOut,
   onCloudSyncNow,
+  onListApiTokens,
+  onCreateApiToken,
+  onRevokeApiToken,
   onNotify,
 }: StatsSettingsViewProps) {
   const [voices, setVoices] = useState<VoiceDiagnostic[]>(() => getVoiceDiagnostics());
@@ -286,6 +293,10 @@ export function StatsSettingsView({
         onSignUp={onCloudSignUp}
         onSignOut={onCloudSignOut}
         onSyncNow={onCloudSyncNow}
+        onListApiTokens={onListApiTokens}
+        onCreateApiToken={onCreateApiToken}
+        onRevokeApiToken={onRevokeApiToken}
+        onNotify={onNotify}
       />
 
       {/* 14-Day Activity Card */}
@@ -294,11 +305,14 @@ export function StatsSettingsView({
           <div>
             <span className="text-xs font-medium text-[var(--text-secondary)]">近 14 日复习节律</span>
             <div className="mt-0.5 flex items-baseline gap-2">
-              <span className="font-mono-tech text-2xl font-bold text-[var(--text-primary)]">
+              <span
+                data-testid="stats-today-count"
+                className="font-mono-tech text-2xl font-bold text-[var(--text-primary)]"
+              >
                 {todayCount}
               </span>
               <span className="text-xs text-[var(--text-muted)]">
-                今日复习 · 累计 {reviewLogs.length} 次
+                今日复习（次·全语种）· 累计 {reviewLogs.length} 次
               </span>
             </div>
           </div>

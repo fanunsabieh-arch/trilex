@@ -54,6 +54,7 @@ interface ReviewViewProps {
   onChangeLang: (lang: Lang) => void;
   allItems: VocabItem[];
   todayReviewedByLang: Record<Lang, number>;
+  todayTotalReviewed: number;
   nowTick: number;
   onBumpNowTick: () => void;
   settings: AppSettings;
@@ -71,6 +72,7 @@ export function ReviewView({
   onChangeLang,
   allItems,
   todayReviewedByLang,
+  todayTotalReviewed,
   nowTick,
   onBumpNowTick,
   settings,
@@ -338,8 +340,15 @@ export function ReviewView({
                 撤销
               </button>
             )}
-            <span className="font-mono-tech text-[11px] text-[var(--text-muted)]">
-              今日 {todayReviewedByLang[activeLang]} 词
+            <span
+              data-testid="review-today-count"
+              title={`统计口径：今日全语种复习总次数（当前${activeCfg.zhName} ${todayReviewedByLang[activeLang]} 次），与统计页保持一致`}
+              className="font-mono-tech text-[11px] text-[var(--text-muted)]"
+            >
+              今日复习 {todayTotalReviewed} 次
+              {todayTotalReviewed > 0 && todayReviewedByLang[activeLang] !== todayTotalReviewed
+                ? `（${activeCfg.shortLabel} ${todayReviewedByLang[activeLang]}）`
+                : ''}
             </span>
           </div>
         </div>
@@ -792,7 +801,7 @@ export function ReviewView({
             {activeCfg.zhName}当前已全部复习完毕
           </h2>
           <p className="font-zh mt-1.5 max-w-xs text-xs leading-relaxed text-[var(--text-secondary)]">
-            今日已完成 {todayReviewedByLang[activeLang]} 次{activeCfg.zhName} FSRS 回忆。
+            今日已复习 {todayTotalReviewed} 次（{activeCfg.zhName} {todayReviewedByLang[activeLang]} 次）。
             {nextUpcomingCard
               ? `下一张到期卡片：${formatDueRelative(nextUpcomingCard.fsrs.due, nowTick)}。`
               : '去快速录入新词，或将收件箱中的生词转入正式复习库吧。'}

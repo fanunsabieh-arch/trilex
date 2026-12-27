@@ -192,6 +192,8 @@ export function hydrateCloudRowToVocabItem(row: CloudWordRow): VocabItem | null 
       ? data.id.trim()
       : row.id || createId('w');
 
+  const needsCompletion = data.needs_completion === true;
+
   return {
     id,
     lang,
@@ -213,6 +215,7 @@ export function hydrateCloudRowToVocabItem(row: CloudWordRow): VocabItem | null 
     fsrs: normalizeFsrs(data.fsrs, createdAt),
     createdAt,
     updatedAt,
+    ...(needsCompletion ? { needs_completion: true } : {}),
   };
 }
 
@@ -232,11 +235,18 @@ export function vocabItemToCloudRow(
   created_at: string;
   updated_at: string;
 } {
+  let payloadData: VocabItem = item;
+  if (!item.needs_completion && 'needs_completion' in item) {
+    const cleaned = { ...item };
+    delete cleaned.needs_completion;
+    payloadData = cleaned;
+  }
+
   return {
     user_id: userId,
     language: item.lang,
     word: (wordOverride ?? item.term).trim(),
-    data: item,
+    data: payloadData,
     created_at: new Date(item.createdAt || Date.now()).toISOString(),
     updated_at: new Date(item.updatedAt || Date.now()).toISOString(),
   };
@@ -596,7 +606,8 @@ export async function pullLatestFromCloud(
         prev.fsrs.reps !== item.fsrs.reps ||
         prev.fsrs.due !== item.fsrs.due ||
         prev.encounterCount !== item.encounterCount ||
-        prev.contexts.length !== item.contexts.length
+        prev.contexts.length !== item.contexts.length ||
+        Boolean(prev.needs_completion) !== Boolean(item.needs_completion)
       ) {
         changed = true;
         break;
