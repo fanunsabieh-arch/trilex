@@ -124,6 +124,37 @@ export function StatsSettingsView({
 
   const todayCount = heatmapDays[heatmapDays.length - 1]?.count ?? 0;
 
+  // Periodic visual backup reminder (non-blocking: only tints the Export Backup button)
+  const MS_PER_DAY = 86_400_000;
+  const hasEverBackedUp = typeof settings.lastBackupAt === 'number' && settings.lastBackupAt > 0;
+  const daysSinceBackup = hasEverBackedUp
+    ? Math.max(0, Math.floor((now - settings.lastBackupAt!) / MS_PER_DAY))
+    : null;
+  const newWordsSinceBackup = hasEverBackedUp
+    ? Math.max(0, allItems.length - (settings.lastBackupVocabCount ?? 0))
+    : allItems.length;
+  const overdueByDays = hasEverBackedUp && now - settings.lastBackupAt! > 30 * MS_PER_DAY;
+  const overdueByNewWords = hasEverBackedUp && newWordsSinceBackup > 20;
+  const neverBackedUpTrigger = !hasEverBackedUp && allItems.length >= 10;
+  const needsBackupReminder = overdueByDays || overdueByNewWords || neverBackedUpTrigger;
+
+  const backupButtonLabel = !needsBackupReminder
+    ? '导出 JSON 备份'
+    : overdueByDays
+      ? `立即备份（已 ${daysSinceBackup} 天未备份）`
+      : neverBackedUpTrigger
+        ? `立即备份（尚未备份 · ${allItems.length} 词）`
+        : daysSinceBackup && daysSinceBackup > 0
+          ? `立即备份（已 ${daysSinceBackup} 天 · 新增 ${newWordsSinceBackup} 词）`
+          : `立即备份（新增 ${newWordsSinceBackup} 词）`;
+
+  const recordBackupSuccess = (vocabCount: number) => {
+    onUpdateSettings({
+      lastBackupAt: Date.now(),
+      lastBackupVocabCount: vocabCount,
+    });
+  };
+
   const handleExportJson = async () => {
     try {
       const payload = await exportBackupPayload();
@@ -138,6 +169,7 @@ export function StatsSettingsView({
           files: [file],
           title: 'TriLex 三语生词本备份',
         });
+        recordBackupSuccess(payload.vocab.length);
         onNotify('已唤起系统分享保存备份文件', 'success');
         return;
       }
@@ -150,6 +182,7 @@ export function StatsSettingsView({
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+      recordBackupSuccess(payload.vocab.length);
       onNotify(`已导出 ${payload.vocab.length} 个词条备份`, 'success');
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
@@ -602,7 +635,7 @@ export function StatsSettingsView({
         </div>
         <p className="font-zh text-xs leading-relaxed text-[var(--text-secondary)]">
           在 iOS Safari 中点击底部 <Share className="mx-0.5 inline h-3.5 w-3.5 align-text-bottom" />
-          <strong>分享</strong> 按钮，选择「<strong>添加到主屏幕</strong>」即可获得全屏原生 App 体验、离线可用，并避免 Safari 7 天未访问自动清理本地缓存。
+          <strong>分享</strong> 按钮，选择「<strong>添加到主屏幕</strong>」即可获得全屏离线体验；建议配合下方功能定期导出备份，防止浏览器清理缓存导致数据丢失。
         </p>
       </div>
 
@@ -622,16 +655,32 @@ export function StatsSettingsView({
           <button
             type="button"
             onClick={handleExportJson}
-            className="flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] active:scale-95"
+            data-backup-alert={needsBackupReminder ? 'true' : 'false'}
+            className={`relative flex h-11 items-center justify-center gap-1.5 rounded-2xl border px-3 text-xs font-semibold transition active:scale-95 ${
+              needsBackupReminder
+                ? 'col-span-2 animate-backup-breathe border-rose-500/70 bg-rose-500/15 text-rose-500 dark:text-rose-300'
+                : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+            }`}
           >
-            <Download className="h-4 w-4" />
-            导出 JSON 备份
+            {needsBackupReminder && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-1 -right-1 flex h-3 w-3"
+              >
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
+                <span className="relative inline-flex h-3 w-3 rounded-full bg-rose-500 ring-2 ring-[var(--bg-surface)]" />
+              </span>
+            )}
+            <Download className="h-4 w-4 shrink-0" />
+            <span className="truncate">{backupButtonLabel}</span>
           </button>
 
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] text-xs font-semibold text-[var(--text-primary)] active:scale-95"
+            className={`flex h-11 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] text-xs font-semibold text-[var(--text-primary)] active:scale-95 ${
+              needsBackupReminder ? 'col-span-2' : ''
+            }`}
           >
             <Upload className="h-4 w-4" />
             导入恢复
@@ -644,6 +693,14 @@ export function StatsSettingsView({
             className="hidden"
           />
         </div>
+
+        <p className="font-zh text-[11px] leading-relaxed text-[var(--text-muted)]">
+          {hasEverBackedUp
+            ? `上次导出备份：${getLocalDayKey(settings.lastBackupAt!)}${
+                newWordsSinceBackup > 0 ? `（之后新增 ${newWordsSinceBackup} 词）` : '（已是最新）'
+              }`
+            : '尚未导出过备份；建议定期保存一份 JSON 到手机「文件」或 iCloud 以防数据丢失。'}
+        </p>
 
         <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
           <span>导入模式：</span>

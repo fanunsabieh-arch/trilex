@@ -451,6 +451,10 @@ export async function promoteAllInbox(lang?: Lang): Promise<number> {
   return targets.length;
 }
 
+export interface DeletedVocabSnapshot {
+  item: VocabItem;
+}
+
 export async function deleteVocabItem(id: string): Promise<void> {
   const now = Date.now();
   await db.transaction('rw', db.vocab, async () => {
@@ -458,6 +462,51 @@ export async function deleteVocabItem(id: string): Promise<void> {
     if (!target) return;
     await syncBidirectionalLinksInTx(id, target.linkedIds, [], now);
     await db.vocab.delete(id);
+  });
+}
+
+export async function deleteVocabItemWithSnapshot(id: string): Promise<DeletedVocabSnapshot | null> {
+  const now = Date.now();
+  let snapshot: DeletedVocabSnapshot | null = null;
+  await db.transaction('rw', db.vocab, async () => {
+    const target = await db.vocab.get(id);
+    if (!target) return;
+    snapshot = {
+      item: {
+        ...target,
+        contexts: target.contexts.map((c) => ({ ...c })),
+        linkedIds: [...target.linkedIds],
+        tags: [...target.tags],
+        meta: { ...target.meta },
+        fsrs: { ...target.fsrs },
+      },
+    };
+    await syncBidirectionalLinksInTx(id, target.linkedIds, [], now);
+    await db.vocab.delete(id);
+  });
+  return snapshot;
+}
+
+export async function restoreDeletedVocabItem(snapshot: DeletedVocabSnapshot): Promise<void> {
+  const now = Date.now();
+  await db.transaction('rw', db.vocab, async () => {
+    // Only re-link peers that still exist in the vault
+    const validLinkedIds: string[] = [];
+    for (const lid of snapshot.item.linkedIds) {
+      if (lid === snapshot.item.id) continue;
+      const peer = await db.vocab.get(lid);
+      if (peer) validLinkedIds.push(lid);
+    }
+
+    const restoredItem: VocabItem = {
+      ...snapshot.item,
+      linkedIds: validLinkedIds,
+    };
+
+    await db.vocab.put(restoredItem);
+    if (validLinkedIds.length > 0) {
+      await syncBidirectionalLinksInTx(restoredItem.id, [], validLinkedIds, now);
+    }
   });
 }
 

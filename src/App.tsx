@@ -18,12 +18,14 @@ import { LibraryView } from './components/library/LibraryView';
 import { WordDetailSheet } from './components/library/WordDetailSheet';
 import { ReviewView } from './components/review/ReviewView';
 import { OmniSearchCenter } from './components/search/OmniSearchCenter';
-import { ToastBanner, type ToastMessage } from './components/shared/ToastBanner';
+import { ToastBanner, type ToastAction, type ToastMessage } from './components/shared/ToastBanner';
 import { StatsSettingsView } from './components/stats/StatsSettingsView';
 import {
   db,
+  deleteVocabItemWithSnapshot,
   ensureInitialized,
   loadSettings,
+  restoreDeletedVocabItem,
   saveSettings,
   type CaptureWordInput,
 } from './db/database';
@@ -104,15 +106,49 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const notify = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
-    if (toastTimerRef.current) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    setToast({ id: Date.now(), text, tone });
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 3400);
-  }, []);
+  const notify = useCallback(
+    (
+      text: string,
+      tone: ToastMessage['tone'] = 'info',
+      options?: { durationMs?: number; action?: ToastAction },
+    ) => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      const durationMs = options?.durationMs ?? (options?.action ? 5000 : 3400);
+      setToast({ id: Date.now(), text, tone, action: options?.action });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, durationMs);
+    },
+    [],
+  );
+
+  const handleDeleteVocabWithUndo = useCallback(
+    async (item: VocabItem) => {
+      const snapshot = await deleteVocabItemWithSnapshot(item.id);
+      setDetailStack([]);
+      bumpNowTick();
+      if (!snapshot) return;
+
+      let restored = false;
+      notify(`已删除「${snapshot.item.term}」`, 'info', {
+        durationMs: 5000,
+        action: {
+          label: '撤销',
+          onClick: () => {
+            if (restored) return;
+            restored = true;
+            void restoreDeletedVocabItem(snapshot).then(() => {
+              bumpNowTick();
+              notify(`已恢复「${snapshot.item.term}」`, 'success');
+            });
+          },
+        },
+      });
+    },
+    [bumpNowTick, notify],
+  );
 
   // Initialize DB, seed starter data on first launch, load settings, warm TTS voices
   useEffect(() => {
@@ -515,7 +551,7 @@ export default function App() {
             <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
               <p className="font-zh leading-snug text-[var(--text-secondary)]">
                 点击底部 <Share className="mx-0.5 inline h-3.5 w-3.5 align-text-bottom text-[var(--en-accent)]" />
-                「添加到主屏幕」，全屏离线使用并永久保存词库
+                「添加到主屏幕」，全屏离线使用；建议定期导出备份以防数据丢失
               </p>
               <button
                 type="button"
@@ -697,6 +733,7 @@ export default function App() {
           setDetailStack([]);
           openEdit(item);
         }}
+        onDeleteItem={handleDeleteVocabWithUndo}
         onClose={() => setDetailStack([])}
         onNotify={notify}
       />

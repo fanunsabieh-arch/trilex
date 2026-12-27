@@ -1,5 +1,15 @@
-import { Flame, Link2, Search, SlidersHorizontal, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Link2,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatDueRelative, isCardDue } from '../../services/fsrsService';
 import type { EnMeta, JaMeta, KoMeta, Lang, VocabItem, WordStatus } from '../../types/vocab';
 import { formatPitchBadge, LANG_CONFIG, LANG_ORDER } from '../../utils/langUtils';
@@ -21,6 +31,14 @@ const STATUS_LABELS: Record<'all' | WordStatus, string> = {
   archived: '已斩词',
 };
 
+type SortKey = 'updated' | 'encounter' | 'stability';
+
+const SORT_OPTIONS: readonly { id: SortKey; label: string }[] = [
+  { id: 'updated', label: '最近更新' },
+  { id: 'encounter', label: '遭遇最多' },
+  { id: 'stability', label: '记忆稳定度' },
+] as const;
+
 export function LibraryView({
   allItems,
   nowTick,
@@ -32,7 +50,66 @@ export function LibraryView({
   const [langFilter, setLangFilter] = useState<'all' | Lang>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | WordStatus>('all');
   const [linkedOnly, setLinkedOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<'updated' | 'encounter' | 'stability'>('updated');
+  const [sortBy, setSortBy] = useState<SortKey>('updated');
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+
+  // Horizontal scroll edge state for filter chips
+  const chipStripRef = useRef<HTMLDivElement>(null);
+  const sortMenuRef = useRef<HTMLDivElement>(null);
+  const [chipScroll, setChipScroll] = useState({ left: false, right: false });
+
+  const syncChipScroll = useCallback(() => {
+    const el = chipStripRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    const left = el.scrollLeft > 4;
+    const right = maxScroll > 4 && el.scrollLeft < maxScroll - 4;
+    setChipScroll((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    const el = chipStripRef.current;
+    if (!el) return;
+    syncChipScroll();
+    const ro = new ResizeObserver(syncChipScroll);
+    ro.observe(el);
+    window.addEventListener('resize', syncChipScroll);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncChipScroll);
+    };
+  }, [syncChipScroll, allItems.length]);
+
+  // Close sort dropdown on outside pointer down or Escape
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        setSortMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSortMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sortMenuOpen]);
+
+  const statusCounts = useMemo(() => {
+    let active = 0;
+    let inbox = 0;
+    let archived = 0;
+    for (const item of allItems) {
+      if (item.status === 'active') active += 1;
+      else if (item.status === 'inbox') inbox += 1;
+      else archived += 1;
+    }
+    return { active, inbox, archived };
+  }, [allItems]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -79,14 +156,15 @@ export function LibraryView({
   }, [allItems, query, langFilter, statusFilter, linkedOnly, sortBy]);
 
   const now = nowTick;
+  const activeSortLabel = SORT_OPTIONS.find((o) => o.id === sortBy)?.label ?? '最近更新';
 
-  const cycleSort = () => {
-    setSortBy((s) => (s === 'updated' ? 'encounter' : s === 'encounter' ? 'stability' : 'updated'));
+  const scrollChipStripBy = (delta: number) => {
+    chipStripRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
   };
 
   return (
-    <div className="space-y-3.5">
-      {/* Sticky Search Bar */}
+    <div className="space-y-3">
+      {/* Library Local Search Input */}
       <div className="relative">
         <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
         <input
@@ -108,59 +186,95 @@ export function LibraryView({
         )}
       </div>
 
-      {/* Language & Status Filters */}
-      <div className="space-y-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {(['all', ...LANG_ORDER] as const).map((l) => {
-            const active = langFilter === l;
-            const cfg = l === 'all' ? null : LANG_CONFIG[l];
-            return (
-              <button
-                key={l}
-                type="button"
-                onClick={() => setLangFilter(l)}
-                style={
-                  active && cfg
-                    ? { borderColor: cfg.borderVar, backgroundColor: cfg.softVar, color: cfg.accentVar }
-                    : undefined
-                }
-                className={`h-8 shrink-0 rounded-full border px-3 text-xs font-medium transition ${
-                  active
-                    ? cfg
-                      ? ''
-                      : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                }`}
-              >
-                {l === 'all' ? `全部 ${allItems.length}` : `${cfg!.nativeName}`}
-              </button>
-            );
-          })}
-
-          <div className="mx-0.5 h-4 w-px shrink-0 bg-[var(--border-subtle)]" />
-
-          <button
-            type="button"
-            onClick={() => setLinkedOnly((v) => !v)}
-            className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium transition ${
-              linkedOnly
-                ? 'border-[var(--en-border)] bg-[var(--en-soft)] text-[var(--en-accent)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-            }`}
+      {/* Sticky Filter & Sort Bar — docks flush below top header on scroll with zero overlap */}
+      <div className="sticky top-0 z-20 -mx-4 space-y-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-base)]/95 px-4 pt-1.5 pb-2.5 backdrop-blur-md">
+        {/* Horizontally Scrollable Language & Cognate Chip Row with edge fade + scroll arrows */}
+        <div className="relative">
+          <div
+            ref={chipStripRef}
+            onScroll={syncChipScroll}
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto scroll-smooth py-0.5 pr-7"
           >
-            <Link2 className="h-3 w-3" />
-            有同源关联
-          </button>
+            {(['all', ...LANG_ORDER] as const).map((l) => {
+              const active = langFilter === l;
+              const cfg = l === 'all' ? null : LANG_CONFIG[l];
+              return (
+                <button
+                  key={l}
+                  type="button"
+                  onClick={() => setLangFilter(l)}
+                  style={
+                    active && cfg
+                      ? { borderColor: cfg.borderVar, backgroundColor: cfg.softVar, color: cfg.accentVar }
+                      : undefined
+                  }
+                  className={`h-8 shrink-0 whitespace-nowrap rounded-full border px-3 text-xs font-medium transition ${
+                    active
+                      ? cfg
+                        ? ''
+                        : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {l === 'all' ? `全部 ${allItems.length}` : `${cfg!.nativeName}`}
+                </button>
+              );
+            })}
+
+            <div className="mx-0.5 h-4 w-px shrink-0 bg-[var(--border-subtle)]" />
+
+            <button
+              type="button"
+              onClick={() => setLinkedOnly((v) => !v)}
+              className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 text-xs font-medium transition ${
+                linkedOnly
+                  ? 'border-[var(--en-border)] bg-[var(--en-soft)] text-[var(--en-accent)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <Link2 className="h-3 w-3" />
+              有同源关联
+            </button>
+          </div>
+
+          {/* Left scroll fade + arrow hint */}
+          {chipScroll.left && (
+            <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center bg-gradient-to-r from-[var(--bg-base)] via-[var(--bg-base)]/90 to-transparent pr-4">
+              <button
+                type="button"
+                onClick={() => scrollChipStripBy(-140)}
+                aria-label="向左滚动筛选标签"
+                className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-sm active:scale-95 hover:text-[var(--text-primary)]"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Right scroll fade + arrow hint */}
+          {chipScroll.right && (
+            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center bg-gradient-to-l from-[var(--bg-base)] via-[var(--bg-base)]/90 to-transparent pl-5">
+              <button
+                type="button"
+                onClick={() => scrollChipStripBy(140)}
+                aria-label="向右查看更多筛选标签"
+                className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-sm active:scale-95 hover:text-[var(--text-primary)]"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
+        {/* Status Tabs + Explicit Sort Dropdown Menu */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
             {(['all', 'active', 'inbox', 'archived'] as const).map((st) => (
               <button
                 key={st}
                 type="button"
                 onClick={() => setStatusFilter(st)}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                className={`shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition ${
                   statusFilter === st
                     ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -171,20 +285,62 @@ export function LibraryView({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={cycleSort}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-          >
-            <SlidersHorizontal className="h-3 w-3" />
-            {sortBy === 'updated' ? '最近更新' : sortBy === 'encounter' ? '遭遇最多' : '记忆稳定度'}
-          </button>
+          <div ref={sortMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={sortMenuOpen}
+              onClick={() => setSortMenuOpen((v) => !v)}
+              className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <SlidersHorizontal className="h-3 w-3 opacity-80" />
+              <span>排序：{activeSortLabel}</span>
+              <ChevronDown
+                className={`h-3 w-3 opacity-70 transition-transform ${sortMenuOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {sortMenuOpen && (
+              <div
+                role="listbox"
+                aria-label="词条排序方式"
+                className="animate-fade-in absolute top-full right-0 z-30 mt-1.5 w-36 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 shadow-xl"
+              >
+                {SORT_OPTIONS.map((opt) => {
+                  const selected = sortBy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={() => {
+                        setSortBy(opt.id);
+                        setSortMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                        selected
+                          ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {selected && <Check className="h-3.5 w-3.5 text-[var(--en-accent)]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Results Count */}
-      <div className="flex items-center justify-between px-0.5 text-[11px] text-[var(--text-muted)]">
+      {/* Results Count + Clear Scope Explanation */}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 px-0.5 text-[11px] text-[var(--text-muted)]">
         <span>共 {filtered.length} 个词条</span>
+        <span>
+          正式库 {statusCounts.active} · 收件箱 {statusCounts.inbox} · 已斩词 {statusCounts.archived}（仅正式库到期词计入复习）
+        </span>
       </div>
 
       {/* Word Cards */}

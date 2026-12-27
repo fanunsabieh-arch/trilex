@@ -251,6 +251,16 @@ input[type="search"]::-webkit-search-decoration {
   }
 }
 
+@keyframes backup-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(244, 63, 94, 0.04);
+  }
+}
+
 .animate-sheet-up {
   animation: sheet-up 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
@@ -261,6 +271,10 @@ input[type="search"]::-webkit-search-decoration {
 
 .animate-card-pop {
   animation: card-pop 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-backup-breathe {
+  animation: backup-breathe 2.4s ease-in-out infinite;
 }
 
 /* Clean scrollbars */

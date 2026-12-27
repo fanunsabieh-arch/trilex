@@ -234,6 +234,19 @@ export function ReviewView({
 
   const otherLangsWithDue = LANG_ORDER.filter((l) => l !== activeLang && dueByLang[l].length > 0);
   const retrievability = currentCard ? getRetrievability(currentCard, nowTick) : null;
+  const { totalDueCount, inboxCount, archivedCount } = useMemo(() => {
+    let inbox = 0;
+    let archived = 0;
+    for (const item of allItems) {
+      if (item.status === 'inbox') inbox += 1;
+      else if (item.status === 'archived') archived += 1;
+    }
+    return {
+      totalDueCount: dueByLang.ja.length + dueByLang.en.length + dueByLang.ko.length,
+      inboxCount: inbox,
+      archivedCount: archived,
+    };
+  }, [allItems, dueByLang]);
 
   return (
     <div className="flex flex-1 flex-col gap-3.5">
@@ -330,6 +343,13 @@ export function ReviewView({
             </span>
           </div>
         </div>
+
+        {/* Quiet count scope explanation when review due count differs from total library */}
+        {(inboxCount > 0 || archivedCount > 0 || totalDueCount !== allItems.length) && (
+          <p className="font-zh px-1 text-[11px] text-[var(--text-muted)]">
+            待复习 {totalDueCount} 词（仅含正式库到期词；词库共 {allItems.length} 词，不含收件箱 {inboxCount} 与已斩词 {archivedCount}）
+          </p>
+        )}
       </div>
 
       {/* Main Card Area or Caught-Up State */}

@@ -14,7 +14,6 @@ import {
 import { useMemo, useState } from 'react';
 import {
   createId,
-  deleteVocabItem,
   setVocabStatus,
   toggleBidirectionalLink,
   updateVocabItem,
@@ -46,6 +45,7 @@ interface WordDetailSheetProps {
   onGoBack: () => void;
   onNavigateItem: (item: VocabItem) => void;
   onEdit: (item: VocabItem) => void;
+  onDeleteItem: (item: VocabItem) => void;
   onClose: () => void;
   onNotify: (text: string, tone?: 'info' | 'success' | 'warning') => void;
 }
@@ -58,10 +58,10 @@ export function WordDetailSheet({
   onGoBack,
   onNavigateItem,
   onEdit,
+  onDeleteItem,
   onClose,
   onNotify,
 }: WordDetailSheetProps) {
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [showLinkPicker, setShowLinkPicker] = useState(false);
   const [linkSearch, setLinkSearch] = useState('');
   const [showAddContext, setShowAddContext] = useState(false);
@@ -154,11 +154,8 @@ export function WordDetailSheet({
     onNotify('已重置该词条的 FSRS 复习进度', 'info');
   };
 
-  const handleDelete = async () => {
-    await deleteVocabItem(item.id);
-    setConfirmDelete(false);
-    onNotify(`已删除「${item.term}」`, 'info');
-    onClose();
+  const handleDelete = () => {
+    onDeleteItem(item);
   };
 
   return (
@@ -682,38 +679,16 @@ export function WordDetailSheet({
             </div>
           </div>
 
-          {/* Safe Delete Row */}
+          {/* Instant Delete with 5s Undo Toast (no double-gate confirm dialog) */}
           <div className="flex items-center justify-between pt-1 pb-2">
-            {confirmDelete ? (
-              <div className="flex w-full items-center justify-between gap-2 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5">
-                <span className="text-xs text-rose-300">确认永久删除该词条及双向关联？</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="rounded-lg px-2.5 py-1 text-xs text-[var(--text-secondary)]"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDelete}
-                    className="rounded-lg bg-rose-500 px-3 py-1 text-xs font-semibold text-white"
-                  >
-                    确认删除
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-rose-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                删除词条
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleDelete}
+              className="inline-flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              删除词条
+            </button>
           </div>
         </div>
       </div>

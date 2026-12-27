@@ -1,9 +1,15 @@
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, RotateCcw, X } from 'lucide-react';
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
 
 export interface ToastMessage {
   id: number;
   text: string;
   tone?: 'info' | 'success' | 'warning';
+  action?: ToastAction;
 }
 
 interface ToastBannerProps {
@@ -19,10 +25,10 @@ export function ToastBanner({ toast, onDismiss }: ToastBannerProps) {
 
   const toneClass =
     toast.tone === 'success'
-      ? 'border-emerald-500/35 bg-[var(--bg-surface)] text-[var(--text-primary)]'
+      ? 'border-emerald-500/35 bg-[var(--bg-surface)]/95 text-[var(--text-primary)]'
       : toast.tone === 'warning'
-        ? 'border-amber-500/40 bg-[var(--bg-surface)] text-[var(--text-primary)]'
-        : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]';
+        ? 'border-amber-500/40 bg-[var(--bg-surface)]/95 text-[var(--text-primary)]'
+        : 'border-[var(--border-strong)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)]';
 
   const iconColor =
     toast.tone === 'success'
@@ -35,18 +41,31 @@ export function ToastBanner({ toast, onDismiss }: ToastBannerProps) {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 top-3 z-[80] flex justify-center px-4 pt-safe"
+      className="pointer-events-none fixed inset-x-0 z-[80] flex justify-center px-4"
+      style={{ bottom: 'calc(max(env(safe-area-inset-bottom, 0px) - 18px, 14px) + 74px)' }}
     >
       <div
-        className={`pointer-events-auto animate-fade-in flex max-w-md items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 shadow-2xl ${toneClass}`}
+        className={`pointer-events-auto animate-fade-in flex w-auto max-w-[min(26rem,calc(100vw-2rem))] items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 shadow-2xl backdrop-blur-xl ${toneClass}`}
       >
-        <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} />
-        <p className="font-zh flex-1 text-[13px] leading-snug">{toast.text}</p>
+        <Icon className={`h-4 w-4 shrink-0 ${iconColor}`} />
+        <p className="font-zh text-[13px] leading-snug">{toast.text}</p>
+        {toast.action && (
+          <button
+            type="button"
+            onClick={() => {
+              toast.action?.onClick();
+            }}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-xl border border-[var(--en-border)] bg-[var(--en-soft)] px-2.5 text-xs font-semibold text-[var(--en-accent)] transition active:scale-95"
+          >
+            <RotateCcw className="h-3 w-3" />
+            {toast.action.label}
+          </button>
+        )}
         <button
           type="button"
           onClick={onDismiss}
           aria-label="关闭提示"
-          className="rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          className="shrink-0 rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
         >
           <X className="h-3.5 w-3.5" />
         </button>

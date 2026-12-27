@@ -114,20 +114,28 @@ export function OmniSearchCenter({
         : activeJaOverride ?? 'auto'
       : 'foreign-to-zh';
 
-  // Online lookup state
+  const currentLookupKey = trimmedQuery ? `${trimmedQuery}|${lang}|${requestedDirection}` : '';
+
+  // Online lookup state (tracks settledKey so debounce/in-flight transitions never flash "未命中")
   const [lookupState, setLookupState] = useState<{
     loading: boolean;
+    settledKey: string | null;
     response: LookupResponse | null;
     error: string | null;
-  }>({ loading: false, response: null, error: null });
+  }>({ loading: false, settledKey: null, response: null, error: null });
+
+  const isCurrentSettled = Boolean(trimmedQuery) && lookupState.settledKey === currentLookupKey;
+  const isQuerying = Boolean(trimmedQuery) && (lookupState.loading || !isCurrentSettled);
+  const currentResponse = isCurrentSettled ? lookupState.response : null;
+  const currentLookupError = isCurrentSettled ? lookupState.error : null;
 
   const effectiveDirection: LookupDirection =
     requestedDirection === 'zh-to-foreign'
       ? 'zh-to-foreign'
       : requestedDirection === 'foreign-to-zh'
         ? 'foreign-to-zh'
-        : lookupState.response?.query === trimmedQuery && lookupState.response?.lang === lang
-          ? lookupState.response.direction
+        : currentResponse
+          ? currentResponse.direction
           : looksClearlyChinese(trimmedQuery)
             ? 'zh-to-foreign'
             : 'foreign-to-zh';
@@ -214,8 +222,8 @@ export function OmniSearchCenter({
 
   // Also check if a dictionary lemma (e.g. 食べる from 食べなかった) already exists in local vault!
   const lemmaMatch = useMemo(() => {
-    if (exactMatch || !lookupState.response?.results[0]) return null;
-    const topTerm = lookupState.response.results[0].term;
+    if (exactMatch || !currentResponse?.results[0]) return null;
+    const topTerm = currentResponse.results[0].term;
     const norm = normalizeTerm(topTerm, lang);
     return (
       allItems.find(
@@ -227,7 +235,7 @@ export function OmniSearchCenter({
               normalizeTerm((i.meta as JaMeta).kanji!, 'ja') === norm)),
       ) ?? null
     );
-  }, [exactMatch, lookupState.response, allItems, lang]);
+  }, [exactMatch, currentResponse, allItems, lang]);
 
   const primaryLocalHit = exactMatch ?? lemmaMatch;
   const visibleRelatedMatches = useMemo(
@@ -247,16 +255,13 @@ export function OmniSearchCenter({
 
     const reqId = ++requestIdRef.current;
     const delayMs = submitCounter > 0 ? 0 : 500;
+    const targetKey = `${trimmedQuery}|${lang}|${requestedDirection}`;
 
     const timer = window.setTimeout(async () => {
       setLookupState((prev) => ({
         loading: true,
-        response:
-          prev.response?.query === trimmedQuery &&
-          prev.response?.lang === lang &&
-          (requestedDirection === 'auto' || prev.response?.direction === requestedDirection)
-            ? prev.response
-            : null,
+        settledKey: prev.settledKey === targetKey ? prev.settledKey : null,
+        response: prev.settledKey === targetKey ? prev.response : null,
         error: null,
       }));
       setAiState({
@@ -276,11 +281,12 @@ export function OmniSearchCenter({
           direction: requestedDirection,
         });
         if (requestIdRef.current !== reqId) return;
-        setLookupState({ loading: false, response: res, error: null });
+        setLookupState({ loading: false, settledKey: targetKey, response: res, error: null });
       } catch (err) {
         if (requestIdRef.current !== reqId) return;
         setLookupState({
           loading: false,
+          settledKey: targetKey,
           response: null,
           error: (err as Error).message || '在线词典暂时不可用',
         });
@@ -293,6 +299,7 @@ export function OmniSearchCenter({
   const handleForceRefresh = async () => {
     if (!trimmedQuery) return;
     const reqId = ++requestIdRef.current;
+    const targetKey = `${trimmedQuery}|${lang}|${requestedDirection}`;
     setLookupState((prev) => ({ ...prev, loading: true, error: null }));
     try {
       const res = await lookupOnlineDictionary(trimmedQuery, lang, {
@@ -302,10 +309,15 @@ export function OmniSearchCenter({
         bypassCache: true,
       });
       if (requestIdRef.current !== reqId) return;
-      setLookupState({ loading: false, response: res, error: null });
+      setLookupState({ loading: false, settledKey: targetKey, response: res, error: null });
     } catch (err) {
       if (requestIdRef.current !== reqId) return;
-      setLookupState({ loading: false, response: null, error: String(err) });
+      setLookupState({
+        loading: false,
+        settledKey: targetKey,
+        response: null,
+        error: String(err),
+      });
     }
   };
 
@@ -591,8 +603,8 @@ export function OmniSearchCenter({
     : [];
 
   const onlineResults = useMemo(
-    () => lookupState.response?.results ?? [],
-    [lookupState.response],
+    () => currentResponse?.results ?? [],
+    [currentResponse],
   );
   const looksComplexOrSentence =
     trimmedQuery.length >= 12 ||
@@ -601,7 +613,7 @@ export function OmniSearchCenter({
     (lang === 'ja' && /なかった|ました|ている|させて|られ/.test(trimmedQuery));
   const shouldHighlightAi =
     Boolean(trimmedQuery) &&
-    !lookupState.loading &&
+    !isQuerying &&
     (onlineResults.length === 0 || looksComplexOrSentence);
 
   const displayedResults = useMemo(() => {
@@ -887,12 +899,12 @@ export function OmniSearchCenter({
                         {isReverseZh ? '切日译中' : '切中译日'}
                       </button>
                     )}
-                    {lookupState.response?.fromCache && (
+                    {currentResponse?.fromCache && (
                       <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
                         缓存
                       </span>
                     )}
-                    {!lookupState.loading && lookupState.response && (
+                    {!isQuerying && currentResponse && (
                       <button
                         type="button"
                         onClick={handleForceRefresh}
@@ -968,9 +980,9 @@ export function OmniSearchCenter({
                 </div>
 
                 {/* Source Health Badges */}
-                {lookupState.response && lookupState.response.sourceStatuses.length > 0 && (
+                {currentResponse && currentResponse.sourceStatuses.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 px-0.5 text-[11px]">
-                    {lookupState.response.sourceStatuses.map((s) => (
+                    {currentResponse.sourceStatuses.map((s) => (
                       <span
                         key={s.name}
                         title={s.error}
@@ -1117,14 +1129,14 @@ export function OmniSearchCenter({
                   </div>
                 )}
 
-                {/* Loading Skeleton */}
-                {lookupState.loading && displayedResults.length === 0 && (
+                {/* Loading Skeleton (covers both debounce & network fetch so "未命中" never flashes) */}
+                {isQuerying && displayedResults.length === 0 && (
                   <div className="flex items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-10 text-xs text-[var(--text-secondary)]">
                     <Loader2 className="h-4 w-4 animate-spin" style={{ color: cfg.accentVar }} />
                     <span>
                       {isReverseZh
-                        ? `正在查询「${trimmedQuery}」的${cfg.zhName}表达...`
-                        : `正在并行查询 ${cfg.zhName} 词典源...`}
+                        ? `正在并行查询「${trimmedQuery}」的${cfg.zhName}表达与例句...`
+                        : `正在并行查询 ${cfg.zhName} 词典与例句...`}
                     </span>
                   </div>
                 )}
@@ -1404,10 +1416,10 @@ export function OmniSearchCenter({
                     })}
                   </div>
                 ) : (
-                  !lookupState.loading && (
+                  !isQuerying && (
                     <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-center">
                       <p className="font-zh text-sm font-medium text-[var(--text-primary)]">
-                        {lookupState.error
+                        {currentLookupError
                           ? '在线词典接口暂时超时或不可用'
                           : `常规词典未直接命中「${trimmedQuery}」`}
                       </p>

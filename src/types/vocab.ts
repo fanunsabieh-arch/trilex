@@ -82,6 +82,9 @@ export interface AppSettings {
   aiApiKey?: string;
   aiModel?: string;
   dictProxyBaseUrl?: string;
+  // Backup tracking for gentle periodic backup visual reminder
+  lastBackupAt?: number;
+  lastBackupVocabCount?: number;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
