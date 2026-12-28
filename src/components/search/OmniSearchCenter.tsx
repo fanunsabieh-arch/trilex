@@ -64,6 +64,7 @@ interface OmniSearchCenterProps {
   query: string;
   lang: Lang;
   autoDetectedLang: Lang | null;
+  isComposing?: boolean;
   submitCounter: number; // Incremented on Enter press to bypass debounce
   allItems: VocabItem[];
   settings: AppSettings;
@@ -86,6 +87,7 @@ export function OmniSearchCenter({
   query,
   lang,
   autoDetectedLang,
+  isComposing = false,
   submitCounter,
   allItems,
   settings,
@@ -246,9 +248,14 @@ export function OmniSearchCenter({
     [primaryLocalHit, relatedMatches],
   );
 
-  // Layer 2: Debounced 400ms (or instant on Enter) online multi-source lookup
+  // Layer 2: Debounced online multi-source lookup (pauses while Pinyin/Romaji IME is composing Latin letters)
   useEffect(() => {
     if (!trimmedQuery) {
+      requestIdRef.current += 1;
+      return;
+    }
+
+    if (isComposing && inputScript === 'en') {
       requestIdRef.current += 1;
       return;
     }
@@ -294,7 +301,7 @@ export function OmniSearchCenter({
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [trimmedQuery, lang, requestedDirection, submitCounter, settings.krdictApiKey, settings.dictProxyBaseUrl]);
+  }, [trimmedQuery, lang, requestedDirection, isComposing, inputScript, submitCounter, settings.krdictApiKey, settings.dictProxyBaseUrl]);
 
   const handleForceRefresh = async () => {
     if (!trimmedQuery) return;

@@ -80,10 +80,15 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchLang, setSearchLang] = useState<Lang>('ja');
   const [searchAutoLang, setSearchAutoLang] = useState<Lang | null>(null);
-  const [searchManualLock, setSearchManualLock] = useState(false);
+  const [isSearchComposing, setIsSearchComposing] = useState(false);
   const [searchSubmitCounter, setSearchSubmitCounter] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const headerRef = useRef<HTMLElement>(null);
+  // Refs avoid stale closures across rapid iOS/desktop IME compositionstart -> input -> compositionend events
+  const preferredSearchLangRef = useRef<Lang>('ja');
+  const searchAutoLangRef = useRef<Lang | null>(null);
+  const searchManualLockRef = useRef(false);
+  const isComposingRef = useRef(false);
 
   // Manual Capture / Edit Sheet states
   const [captureOpen, setCaptureOpen] = useState(false);
@@ -569,11 +574,16 @@ export default function App() {
   const focusOmniSearch = useCallback(
     (prefillLang?: Lang) => {
       if (prefillLang) {
+        preferredSearchLangRef.current = prefillLang;
         setSearchLang(prefillLang);
-        setSearchManualLock(false);
+        searchManualLockRef.current = false;
+        searchAutoLangRef.current = null;
         setSearchAutoLang(null);
       } else if (!searchQuery.trim()) {
+        preferredSearchLangRef.current = activeLang;
         setSearchLang(activeLang);
+        searchAutoLangRef.current = null;
+        setSearchAutoLang(null);
       }
       setSearchOpen(true);
       window.setTimeout(() => searchInputRef.current?.focus(), 20);
@@ -581,32 +591,59 @@ export default function App() {
     [activeLang, searchQuery],
   );
 
-  const handleSearchQueryChange = (val: string) => {
+  const applySearchLangForValue = useCallback((val: string, composing: boolean) => {
+    if (!val.trim()) {
+      searchManualLockRef.current = false;
+      if (searchAutoLangRef.current) {
+        setSearchLang(preferredSearchLangRef.current);
+        searchAutoLangRef.current = null;
+        setSearchAutoLang(null);
+      }
+      return;
+    }
+
+    if (searchManualLockRef.current) return;
+
+    // Only auto-switch on explicit foreign script (Kana / Hangul / Latin).
+    // Pure Hanzi preserves the user's chosen target language (JA / EN / KO) for ZH -> Foreign lookup.
+    const detected = detectLanguage(val, { defaultKanjiToJa: false });
+
+    // During Pinyin / Romaji IME composition, temporary Latin letters (e.g. "gan ga" -> "尴尬")
+    // must NOT flip the target language to English. Kana / Hangul are unambiguous and may switch immediately.
+    if (composing && detected === 'en') {
+      return;
+    }
+
+    if (detected) {
+      setSearchLang(detected);
+      searchAutoLangRef.current = detected;
+      setSearchAutoLang(detected);
+    } else if (searchAutoLangRef.current) {
+      // Fallback for 3rd-party mobile IMEs that emit Latin pinyin before committing Hanzi without compositionstart:
+      // once Hanzi is committed, restore the user's preferred target language instead of stranding on English.
+      setSearchLang(preferredSearchLangRef.current);
+      searchAutoLangRef.current = null;
+      setSearchAutoLang(null);
+    }
+  }, []);
+
+  const handleSearchQueryChange = (val: string, nativeIsComposing = false) => {
     setSearchQuery(val);
     if (!searchOpen) setSearchOpen(true);
     if (!val.trim()) {
-      setSearchManualLock(false);
-      setSearchAutoLang(null);
-      return;
+      isComposingRef.current = false;
+      setIsSearchComposing(false);
     }
-    if (!searchManualLock) {
-      // Only auto-switch on explicit foreign script (Kana / Hangul / Latin).
-      // Pure Hanzi preserves the user's chosen target language (JA / EN / KO) for ZH -> Foreign lookup!
-      const detected = detectLanguage(val, { defaultKanjiToJa: false });
-      if (detected) {
-        setSearchLang(detected);
-        setSearchAutoLang(detected);
-      } else {
-        setSearchAutoLang(null);
-      }
-    }
+    applySearchLangForValue(val, isComposingRef.current || nativeIsComposing);
   };
 
   const handleSearchManualLang = (nextLang: Lang) => {
+    preferredSearchLangRef.current = nextLang;
     setSearchLang(nextLang);
     // Lock against auto-detection only while non-empty foreign text is currently in the input
     const script = detectInputScript(searchQuery);
-    setSearchManualLock(script === 'ja' || script === 'en' || script === 'ko');
+    searchManualLockRef.current = script === 'ja' || script === 'en' || script === 'ko';
+    searchAutoLangRef.current = null;
     setSearchAutoLang(null);
   };
 
@@ -813,9 +850,31 @@ export default function App() {
                     lang={searchLangCfg.htmlLang}
                     value={searchQuery}
                     onFocus={() => setSearchOpen(true)}
-                    onChange={(e) => handleSearchQueryChange(e.target.value)}
+                    onBlur={() => {
+                      if (isComposingRef.current) {
+                        isComposingRef.current = false;
+                        setIsSearchComposing(false);
+                      }
+                    }}
+                    onCompositionStart={() => {
+                      isComposingRef.current = true;
+                      setIsSearchComposing(true);
+                    }}
+                    onCompositionEnd={(e) => {
+                      isComposingRef.current = false;
+                      setIsSearchComposing(false);
+                      const finalVal = e.currentTarget.value;
+                      setSearchQuery(finalVal);
+                      applySearchLangForValue(finalVal, false);
+                    }}
+                    onChange={(e) =>
+                      handleSearchQueryChange(
+                        e.target.value,
+                        Boolean((e.nativeEvent as InputEvent).isComposing),
+                      )
+                    }
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing && !isComposingRef.current) {
                         e.preventDefault();
                         setSearchOpen(true);
                         setSearchSubmitCounter((c) => c + 1);
@@ -833,9 +892,15 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
+                          isComposingRef.current = false;
+                          setIsSearchComposing(false);
                           setSearchQuery('');
-                          setSearchManualLock(false);
-                          setSearchAutoLang(null);
+                          searchManualLockRef.current = false;
+                          if (searchAutoLangRef.current) {
+                            setSearchLang(preferredSearchLangRef.current);
+                            searchAutoLangRef.current = null;
+                            setSearchAutoLang(null);
+                          }
                           searchInputRef.current?.focus();
                         }}
                         aria-label="清空查词输入"
@@ -899,6 +964,7 @@ export default function App() {
           query={searchQuery}
           lang={searchLang}
           autoDetectedLang={searchAutoLang}
+          isComposing={isSearchComposing}
           submitCounter={searchSubmitCounter}
           allItems={allItems}
           settings={settings}
