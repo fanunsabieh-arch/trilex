@@ -51,7 +51,7 @@ export default defineConfig({
         name: 'TriLex · 三语生词本',
         short_name: 'TriLex',
         description: '本地优先的日/英/韩三语生词积累与 FSRS 间隔复习工具',
-        theme_color: '#0A0B0E',
+        theme_color: '#14161C',
         background_color: '#0A0B0E',
         display: 'standalone',
         orientation: 'portrait',
@@ -74,7 +74,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        cacheId: 'trilex-shell-v20',
+        cacheId: 'trilex-shell-v21',
         skipWaiting: true,
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],

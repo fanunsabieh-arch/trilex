@@ -184,21 +184,10 @@ input[type="search"]::-webkit-search-decoration {
 }
 
 /* iOS Safe Area Helpers
-   Keep comfortable breathing room below safe-area-inset-top on mobile & standalone PWA
-   (while keeping 0 extra gap on desktop). */
+   Avoid header row sitting flush against the status bar / system progressive blur zone. */
 .pt-safe,
 .safe-top {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-@media (max-width: 767px), (display-mode: standalone) {
-  .pt-safe,
-  .safe-top {
-    padding-top: calc(env(safe-area-inset-top, 0px) + 0.5rem);
-  }
-}
-html.ios-standalone .pt-safe,
-html.ios-standalone .safe-top {
-  padding-top: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
 }
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);

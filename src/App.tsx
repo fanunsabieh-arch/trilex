@@ -250,7 +250,7 @@ export default function App() {
 
     const meta = document.getElementById('meta-theme-color');
     if (meta) {
-      meta.setAttribute('content', settings.theme === 'dark' ? '#0A0B0E' : '#F6F7F9');
+      meta.setAttribute('content', settings.theme === 'dark' ? '#14161C' : '#F6F7F9');
     }
   }, [settings.theme]);
 
