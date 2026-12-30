@@ -57,6 +57,35 @@ export interface VocabItem {
   updatedAt: number;
   /** Marked true by external API minimal inserts (e.g. Muse) until dictionary/AI enrichment completes */
   needs_completion?: boolean;
+  /** Supabase public.words.id (UUID) populated during cloud sync for relational joins (e.g. excerpt_words) */
+  cloudId?: string;
+}
+
+export interface GrammarNote {
+  id: string;
+  point: string;
+  explanation: string;
+}
+
+export interface ExcerptItem {
+  id: string;                 // UUID v4 matching Supabase public.excerpts.id
+  lang: Lang;
+  title?: string;
+  originalText: string;
+  translation?: string;
+  source?: string;
+  note?: string;
+  tags: string[];
+  grammarNotes: GrammarNote[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ExcerptWordLink {
+  key: string;                // `${excerptId}::${wordId}`
+  excerptId: string;
+  wordId: string;             // Local VocabItem.id
+  createdAt: number;
 }
 
 export type FsrsRating = 1 | 2 | 3 | 4;

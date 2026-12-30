@@ -1,6 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  BarChart3,
   BookOpen,
   Cloud,
   CloudOff,
@@ -9,13 +8,18 @@ import {
   Loader2,
   Moon,
   Plus,
+  ScrollText,
   Search,
+  Settings,
   Share,
   Sun,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QuickCaptureSheet } from './components/capture/QuickCaptureSheet';
+import { ExcerptDetailSheet } from './components/excerpts/ExcerptDetailSheet';
+import { ExcerptEditorSheet } from './components/excerpts/ExcerptEditorSheet';
+import { ExcerptsView } from './components/excerpts/ExcerptsView';
 import { InboxView } from './components/inbox/InboxView';
 import { LibraryView } from './components/library/LibraryView';
 import { WordDetailSheet } from './components/library/WordDetailSheet';
@@ -27,12 +31,15 @@ import { StatsSettingsView } from './components/stats/StatsSettingsView';
 import { getSupabaseClient } from './config/supabaseConfig';
 import {
   db,
+  deleteExcerptWithSnapshot,
   deleteVocabItemWithSnapshot,
   ensureInitialized,
   getMetaValue,
   loadSettings,
+  restoreDeletedExcerpt,
   restoreDeletedVocabItem,
   saveSettings,
+  subscribeExcerptMutations,
   subscribeVocabMutations,
   type CaptureWordInput,
 } from './db/database';
@@ -44,6 +51,7 @@ import {
   revokeApiToken,
 } from './services/museApi';
 import {
+  enqueueExcerptMutationForUser,
   enqueueMutationForUser,
   flushPendingSyncQueue,
   getLastCloudSyncAt,
@@ -55,6 +63,8 @@ import { initSpeechVoices } from './services/ttsService';
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
+  type ExcerptItem,
+  type ExcerptWordLink,
   type Lang,
   type VocabItem,
 } from './types/vocab';
@@ -66,12 +76,16 @@ import {
   LANG_CONFIG,
   looksClearlyChinese,
 } from './utils/langUtils';
+import { getExcerptDisplayTitle } from './utils/excerptUtils';
 
-type TabId = 'review' | 'inbox' | 'library' | 'stats';
+type MainTabId = 'review' | 'inbox' | 'library' | 'excerpts';
+type TabId = MainTabId | 'stats';
+type DetailOverlayEntry = { kind: 'word'; id: string } | { kind: 'excerpt'; id: string };
 
 export default function App() {
   const [ready, setReady] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('review');
+  const lastMainTabRef = useRef<MainTabId>('review');
   const [activeLang, setActiveLang] = useState<Lang>('ja');
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
 
@@ -95,6 +109,12 @@ export default function App() {
   const [captureInitialLang, setCaptureInitialLang] = useState<Lang>('ja');
   const [capturePrefill, setCapturePrefill] = useState<Partial<CaptureWordInput> | null>(null);
   const [editingItem, setEditingItem] = useState<VocabItem | null>(null);
+
+  // Excerpt Editor Sheet states
+  const [excerptEditorOpen, setExcerptEditorOpen] = useState(false);
+  const [excerptInitialLang, setExcerptInitialLang] = useState<Lang>('ja');
+  const [editingExcerpt, setEditingExcerpt] = useState<ExcerptItem | null>(null);
+
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   // Keep header height synced to CSS variable so OmniSearchCenter docks pixel-flush under safe-top header
@@ -125,8 +145,8 @@ export default function App() {
 
   const bumpNowTick = useCallback(() => setNowTick(Date.now()), []);
 
-  // Word detail stack (supports hopping between cross-language cognates with Back support)
-  const [detailStack, setDetailStack] = useState<string[]>([]);
+  // Unified detail overlay stack (supports Word <-> Cognate <-> Excerpt hopping with Back support)
+  const [detailStack, setDetailStack] = useState<DetailOverlayEntry[]>([]);
 
   // Toast notification
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -153,7 +173,7 @@ export default function App() {
   const handleDeleteVocabWithUndo = useCallback(
     async (item: VocabItem) => {
       const snapshot = await deleteVocabItemWithSnapshot(item.id);
-      setDetailStack([]);
+      setDetailStack((prev) => prev.filter((e) => !(e.kind === 'word' && e.id === item.id)));
       bumpNowTick();
       if (!snapshot) return;
 
@@ -168,6 +188,33 @@ export default function App() {
             void restoreDeletedVocabItem(snapshot).then(() => {
               bumpNowTick();
               notify(`已恢复「${snapshot.item.term}」`, 'success');
+            });
+          },
+        },
+      });
+    },
+    [bumpNowTick, notify],
+  );
+
+  const handleDeleteExcerptWithUndo = useCallback(
+    async (excerpt: ExcerptItem) => {
+      const snapshot = await deleteExcerptWithSnapshot(excerpt.id);
+      setDetailStack((prev) => prev.filter((e) => !(e.kind === 'excerpt' && e.id === excerpt.id)));
+      bumpNowTick();
+      if (!snapshot) return;
+
+      const label = getExcerptDisplayTitle(snapshot.excerpt).text.slice(0, 18);
+      let restored = false;
+      notify(`已删除摘录「${label}」`, 'info', {
+        durationMs: 5000,
+        action: {
+          label: '撤销',
+          onClick: () => {
+            if (restored) return;
+            restored = true;
+            void restoreDeletedExcerpt(snapshot).then(() => {
+              bumpNowTick();
+              notify(`已恢复摘录「${label}」`, 'success');
             });
           },
         },
@@ -214,6 +261,12 @@ export default function App() {
 
   // Live reactive IndexedDB queries
   const allItems = useLiveQuery(() => db.vocab.toArray(), [], [] as VocabItem[]);
+  const allExcerpts = useLiveQuery(() => db.excerpts.toArray(), [], [] as ExcerptItem[]);
+  const allExcerptWords = useLiveQuery(
+    () => db.excerptWords.toArray(),
+    [],
+    [] as ExcerptWordLink[],
+  );
   const reviewLogs = useLiveQuery(() => db.reviewLogs.toArray(), [], []);
 
   // ================= Supabase Cloud Sync State & Lifecycle =================
@@ -233,7 +286,14 @@ export default function App() {
 
   const cloudUserId = cloudUser?.id ?? null;
   const pendingSyncCount = useLiveQuery(
-    () => (cloudUserId ? db.syncQueue.where('userId').equals(cloudUserId).count() : Promise.resolve(0)),
+    async () => {
+      if (!cloudUserId) return 0;
+      const [wCount, eCount] = await Promise.all([
+        db.syncQueue.where('userId').equals(cloudUserId).count(),
+        db.excerptSyncQueue.where('userId').equals(cloudUserId).count(),
+      ]);
+      return wCount + eCount;
+    },
     [cloudUserId],
     0,
   );
@@ -274,6 +334,12 @@ export default function App() {
             const parts: string[] = [];
             if (summary.uploaded > 0) parts.push(`上传 ${summary.uploaded} 词`);
             if (summary.downloaded > 0) parts.push(`拉取 ${summary.downloaded} 词`);
+            if ((summary.uploadedExcerpts ?? 0) > 0) {
+              parts.push(`上传 ${summary.uploadedExcerpts} 摘录`);
+            }
+            if ((summary.downloadedExcerpts ?? 0) > 0) {
+              parts.push(`拉取 ${summary.downloadedExcerpts} 摘录`);
+            }
             notify(
               parts.length > 0
                 ? `云端同步完成：${parts.join('，')}（共 ${summary.total} 词）`
@@ -324,7 +390,12 @@ export default function App() {
           bumpNowTick();
         }
         if (!options?.silent) {
-          notify(`云端同步完成（共 ${res.total} 词）`, 'success');
+          notify(
+            res.totalExcerpts > 0
+              ? `云端同步完成（共 ${res.total} 词 · ${res.totalExcerpts} 条摘录）`
+              : `云端同步完成（共 ${res.total} 词）`,
+            'success',
+          );
         }
         triggerMuseAutoCompletion();
         return true;
@@ -384,40 +455,84 @@ export default function App() {
     };
   }, [ready, supabaseClient, bootstrapUserSync]);
 
-  // Subscribe to all local Dexie vocab mutations -> queue & push to Supabase immediately (or hold offline)
+  // Subscribe to all local Dexie vocab & excerpt mutations -> queue & push to Supabase immediately (or hold offline)
   useEffect(() => {
     if (!supabaseClient || !cloudUserId) return;
-    return subscribeVocabMutations((event) => {
+
+    const flushAfterEnqueue = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setCloudStatus('offline');
+        return;
+      }
+      try {
+        setCloudStatus('syncing');
+        const res = await flushPendingSyncQueue(supabaseClient, cloudUserId);
+        setCloudLastSyncAt(Date.now());
+        setCloudStatus(res.remaining > 0 && !res.excerptsTableMissing ? 'offline' : 'synced');
+        setCloudError(null);
+      } catch (err) {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        setCloudStatus(offline ? 'offline' : 'error');
+        setCloudError(offline ? '离线缓存中，联网后自动补同步' : (err as Error).message);
+      }
+    };
+
+    const unsubVocab = subscribeVocabMutations((event) => {
       void (async () => {
         await enqueueMutationForUser(cloudUserId, event);
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          setCloudStatus('offline');
-          return;
-        }
-        try {
-          setCloudStatus('syncing');
-          const res = await flushPendingSyncQueue(supabaseClient, cloudUserId);
-          setCloudLastSyncAt(Date.now());
-          setCloudStatus(res.remaining > 0 ? 'offline' : 'synced');
-          setCloudError(null);
-        } catch (err) {
-          const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-          setCloudStatus(offline ? 'offline' : 'error');
-          setCloudError(offline ? '离线缓存中，联网后自动补同步' : (err as Error).message);
-        }
+        await flushAfterEnqueue();
       })();
     });
+
+    const unsubExcerpts = subscribeExcerptMutations((event) => {
+      void (async () => {
+        await enqueueExcerptMutationForUser(cloudUserId, event);
+        await flushAfterEnqueue();
+      })();
+    });
+
+    return () => {
+      unsubVocab();
+      unsubExcerpts();
+    };
   }, [supabaseClient, cloudUserId]);
 
   const selectTab = useCallback(
     (nextTab: TabId) => {
+      if (nextTab !== 'stats') {
+        lastMainTabRef.current = nextTab;
+      }
+      setDetailStack([]);
       setActiveTab(nextTab);
-      if ((nextTab === 'review' || nextTab === 'library') && supabaseClient && cloudUserId) {
+      if (
+        (nextTab === 'review' || nextTab === 'library' || nextTab === 'excerpts') &&
+        supabaseClient &&
+        cloudUserId
+      ) {
         void syncCloudNow({ silent: true, force: true });
       }
     },
     [supabaseClient, cloudUserId, syncCloudNow],
   );
+
+  const openStatsSettings = useCallback((anchorId?: string) => {
+    setDetailStack([]);
+    setSearchOpen(false);
+    setActiveTab('stats');
+    if (anchorId) {
+      window.setTimeout(() => {
+        document.getElementById(anchorId)?.scrollIntoView({ behavior: 'smooth' });
+      }, 80);
+    }
+  }, []);
+
+  const toggleStatsSettings = useCallback(() => {
+    if (activeTab === 'stats') {
+      selectTab(lastMainTabRef.current);
+    } else {
+      openStatsSettings();
+    }
+  }, [activeTab, openStatsSettings, selectTab]);
 
   // Auto-flush offline queue & pull when network comes back online or app returns to foreground
   useEffect(() => {
@@ -540,11 +655,77 @@ export default function App() {
     ],
   );
 
-  const currentDetailId = detailStack[detailStack.length - 1] ?? null;
+  const currentOverlay = detailStack[detailStack.length - 1] ?? null;
   const currentDetailItem = useMemo(
-    () => (currentDetailId ? allItems.find((i) => i.id === currentDetailId) ?? null : null),
-    [allItems, currentDetailId],
+    () =>
+      currentOverlay?.kind === 'word'
+        ? allItems.find((i) => i.id === currentOverlay.id) ?? null
+        : null,
+    [allItems, currentOverlay],
   );
+  const currentDetailExcerpt = useMemo(
+    () =>
+      currentOverlay?.kind === 'excerpt'
+        ? allExcerpts.find((e) => e.id === currentOverlay.id) ?? null
+        : null,
+    [allExcerpts, currentOverlay],
+  );
+
+  // Linked excerpts for currently viewed WordDetailSheet
+  const linkedExcerptsForDetailWord = useMemo(() => {
+    if (!currentDetailItem) return [];
+    const exById = new Map(allExcerpts.map((e) => [e.id, e]));
+    const list: ExcerptItem[] = [];
+    const seen = new Set<string>();
+    for (const link of allExcerptWords) {
+      if (link.wordId !== currentDetailItem.id || seen.has(link.excerptId)) continue;
+      const ex = exById.get(link.excerptId);
+      if (ex) {
+        seen.add(link.excerptId);
+        list.push(ex);
+      }
+    }
+    return list.sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [currentDetailItem, allExcerptWords, allExcerpts]);
+
+  // Linked words for currently viewed ExcerptDetailSheet
+  const linkedWordsForDetailExcerpt = useMemo(() => {
+    if (!currentDetailExcerpt) return [];
+    const wordById = new Map(allItems.map((i) => [i.id, i]));
+    const list: VocabItem[] = [];
+    const seen = new Set<string>();
+    for (const link of allExcerptWords) {
+      if (link.excerptId !== currentDetailExcerpt.id || seen.has(link.wordId)) continue;
+      const w = wordById.get(link.wordId);
+      if (w) {
+        seen.add(link.wordId);
+        list.push(w);
+      }
+    }
+    return list;
+  }, [currentDetailExcerpt, allExcerptWords, allItems]);
+
+  // Initial linked word IDs when editing an excerpt
+  const editingExcerptLinkedWordIds = useMemo(() => {
+    if (!editingExcerpt) return [];
+    return allExcerptWords
+      .filter((l) => l.excerptId === editingExcerpt.id)
+      .map((l) => l.wordId);
+  }, [editingExcerpt, allExcerptWords]);
+
+  // Backup reminder status (surfaces subtle indicator dot on top-right settings gear)
+  const needsBackupReminder = useMemo(() => {
+    const MS_PER_DAY = 86_400_000;
+    const hasEverBackedUp =
+      typeof settings.lastBackupAt === 'number' && settings.lastBackupAt > 0;
+    const newWordsSinceBackup = hasEverBackedUp
+      ? Math.max(0, allItems.length - (settings.lastBackupVocabCount ?? 0))
+      : allItems.length;
+    const overdueByDays = hasEverBackedUp && nowTick - settings.lastBackupAt! > 30 * MS_PER_DAY;
+    const overdueByNewWords = hasEverBackedUp && newWordsSinceBackup > 20;
+    const neverBackedUpTrigger = !hasEverBackedUp && allItems.length >= 10;
+    return overdueByDays || overdueByNewWords || neverBackedUpTrigger;
+  }, [settings.lastBackupAt, settings.lastBackupVocabCount, allItems.length, nowTick]);
 
   // Derived badge counters (todayTotalReviewed uses the exact same reviewLogs definition as Stats)
   const { totalDue, inboxCount, todayReviewedByLang, todayTotalReviewed } = useMemo(() => {
@@ -651,7 +832,10 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (captureOpen) {
+        if (excerptEditorOpen) {
+          setExcerptEditorOpen(false);
+          setEditingExcerpt(null);
+        } else if (captureOpen) {
           setCaptureOpen(false);
           setEditingItem(null);
           setCapturePrefill(null);
@@ -670,7 +854,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [captureOpen, detailStack.length, searchOpen, focusOmniSearch]);
+  }, [excerptEditorOpen, captureOpen, detailStack.length, searchOpen, focusOmniSearch]);
 
   const openQuickCapture = useCallback(
     (lang?: Lang) => {
@@ -699,12 +883,35 @@ export default function App() {
     setCaptureOpen(true);
   }, []);
 
+  const openCreateExcerpt = useCallback(
+    (lang?: Lang) => {
+      setEditingExcerpt(null);
+      setExcerptInitialLang(lang ?? activeLang);
+      setExcerptEditorOpen(true);
+    },
+    [activeLang],
+  );
+
+  const openEditExcerpt = useCallback((excerpt: ExcerptItem) => {
+    setEditingExcerpt(excerpt);
+    setExcerptInitialLang(excerpt.lang);
+    setExcerptEditorOpen(true);
+  }, []);
+
   const openDetail = useCallback((item: VocabItem) => {
-    setDetailStack([item.id]);
+    setDetailStack([{ kind: 'word', id: item.id }]);
   }, []);
 
   const navigateDetail = useCallback((item: VocabItem) => {
-    setDetailStack((prev) => [...prev, item.id]);
+    setDetailStack((prev) => [...prev, { kind: 'word', id: item.id }]);
+  }, []);
+
+  const openExcerptDetail = useCallback((excerpt: ExcerptItem) => {
+    setDetailStack([{ kind: 'excerpt', id: excerpt.id }]);
+  }, []);
+
+  const pushExcerptDetail = useCallback((excerpt: ExcerptItem) => {
+    setDetailStack((prev) => [...prev, { kind: 'excerpt', id: excerpt.id }]);
   }, []);
 
   const goBackDetail = useCallback(() => {
@@ -716,14 +923,16 @@ export default function App() {
     [settings.dismissedIosPwaTip],
   );
 
-  const isDetailOpen = Boolean(currentDetailItem);
+  const isDetailOpen = Boolean(currentDetailItem || currentDetailExcerpt);
   const hideSearchBar = isDetailOpen && !searchOpen;
 
   const goHome = useCallback(() => {
     setDetailStack([]);
     setSearchOpen(false);
     setCaptureOpen(false);
+    setExcerptEditorOpen(false);
     setEditingItem(null);
+    setEditingExcerpt(null);
     setCapturePrefill(null);
     searchInputRef.current?.blur();
     selectTab('review');
@@ -762,35 +971,31 @@ export default function App() {
             }`}
           >
             <div className="overflow-hidden">
-              <div className="flex h-8 items-center justify-between">
+              <div className="flex h-8 items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={goHome}
                   aria-label="返回 TriLex 首页"
-                  className="flex items-center gap-2.5 active:scale-[0.97]"
+                  className="flex min-w-0 items-center gap-2 active:scale-[0.97]"
                 >
-                  <div className="flex flex-col gap-[3px]" aria-hidden="true">
+                  <div className="flex shrink-0 flex-col gap-[3px]" aria-hidden="true">
                     <span className="h-[3px] w-4 rounded-full bg-[var(--ja-accent)]" />
                     <span className="h-[3px] w-3 rounded-full bg-[var(--en-accent)]" />
                     <span className="h-[3px] w-2 rounded-full bg-[var(--ko-accent)]" />
                   </div>
-                  <span className="font-en text-[19px] font-bold tracking-tight text-[var(--text-primary)]">
+                  <span className="font-en shrink-0 text-[19px] font-bold tracking-tight text-[var(--text-primary)]">
                     TriLex
                   </span>
-                  <span className="rounded-md bg-[var(--bg-elevated)]/80 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[var(--text-muted)]">
+                  <span className="shrink-0 whitespace-nowrap rounded-md bg-[var(--bg-elevated)]/80 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-[var(--text-muted)]">
                     日 · 英 · 韩
                   </span>
                 </button>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   {cloudSyncState.user && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setDetailStack([]);
-                        setSearchOpen(false);
-                        setActiveTab('stats');
-                      }}
+                      onClick={() => openStatsSettings('cloud-sync-settings')}
                       title={
                         cloudSyncState.status === 'syncing'
                           ? '正在同步云端词库'
@@ -823,6 +1028,29 @@ export default function App() {
                       <Sun className="h-3.5 w-3.5" />
                     ) : (
                       <Moon className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleStatsSettings}
+                    aria-label="统计与设置"
+                    aria-pressed={activeTab === 'stats'}
+                    title="统计与设置"
+                    data-testid="open-settings-btn"
+                    className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition active:scale-95 ${
+                      activeTab === 'stats'
+                        ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    {needsBackupReminder && activeTab !== 'stats' && (
+                      <span
+                        aria-hidden="true"
+                        title="建议导出 JSON 备份"
+                        className="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-[var(--bg-base)]"
+                      />
                     )}
                   </button>
                 </div>
@@ -974,12 +1202,7 @@ export default function App() {
             setSearchOpen(false);
             openPrefilledCapture(prefill);
           }}
-          onOpenAiSettings={() => {
-            setActiveTab('stats');
-            window.setTimeout(() => {
-              document.getElementById('dict-ai-settings')?.scrollIntoView({ behavior: 'smooth' });
-            }, 80);
-          }}
+          onOpenAiSettings={() => openStatsSettings('dict-ai-settings')}
           onClose={() => {
             setSearchOpen(false);
             searchInputRef.current?.blur();
@@ -997,7 +1220,15 @@ export default function App() {
             <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
               <p className="font-zh leading-snug text-[var(--text-secondary)]">
                 点击底部 <Share className="mx-0.5 inline h-3.5 w-3.5 align-text-bottom text-[var(--en-accent)]" />
-                「添加到主屏幕」，全屏离线使用；建议定期导出备份以防数据丢失
+                「添加到主屏幕」，全屏离线使用；建议定期{' '}
+                <button
+                  type="button"
+                  onClick={() => openStatsSettings('backup-settings')}
+                  className="font-semibold text-[var(--en-accent)] underline underline-offset-2"
+                >
+                  导出备份
+                </button>{' '}
+                以防数据丢失
               </p>
               <button
                 type="button"
@@ -1041,12 +1272,7 @@ export default function App() {
                   onEditItem={openEdit}
                   onOpenDetail={openDetail}
                   onQuickCapture={(l) => focusOmniSearch(l)}
-                  onOpenAiSettings={() => {
-                    setActiveTab('stats');
-                    window.setTimeout(() => {
-                      document.getElementById('dict-ai-settings')?.scrollIntoView({ behavior: 'smooth' });
-                    }, 80);
-                  }}
+                  onOpenAiSettings={() => openStatsSettings('dict-ai-settings')}
                   onDataChanged={bumpNowTick}
                   onNotify={notify}
                 />
@@ -1062,9 +1288,22 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'excerpts' && (
+                <ExcerptsView
+                  excerpts={allExcerpts}
+                  excerptWords={allExcerptWords}
+                  allItems={allItems}
+                  nowTick={nowTick}
+                  cloudSyncing={cloudSyncState.status === 'syncing'}
+                  onOpenExcerpt={openExcerptDetail}
+                  onCreateExcerpt={openCreateExcerpt}
+                />
+              )}
+
               {activeTab === 'stats' && (
                 <StatsSettingsView
                   allItems={allItems}
+                  excerptsCount={allExcerpts.length}
                   reviewLogs={reviewLogs}
                   nowTick={nowTick}
                   settings={settings}
@@ -1130,10 +1369,10 @@ export default function App() {
             onClick={() => selectTab('library')}
           />
           <TabItem
-            icon={BarChart3}
-            label="统计"
-            active={activeTab === 'stats'}
-            onClick={() => selectTab('stats')}
+            icon={ScrollText}
+            label="摘录"
+            active={activeTab === 'excerpts'}
+            onClick={() => selectTab('excerpts')}
           />
         </nav>
       </div>
@@ -1176,20 +1415,59 @@ export default function App() {
         />
       )}
 
-      {/* Word Detail & Cross-Language Cognate Constellation Sheet */}
+      {/* Excerpt Create / Edit Bottom Sheet */}
+      {excerptEditorOpen && (
+        <ExcerptEditorSheet
+          key={editingExcerpt ? `edit-ex-${editingExcerpt.id}` : `new-ex-${excerptInitialLang}`}
+          initialLang={excerptInitialLang}
+          editExcerpt={editingExcerpt}
+          initialLinkedWordIds={editingExcerptLinkedWordIds}
+          allItems={allItems}
+          settings={settings}
+          onClose={() => {
+            setExcerptEditorOpen(false);
+            setEditingExcerpt(null);
+          }}
+          onSaved={(_saved, isEdit) => {
+            bumpNowTick();
+            notify(isEdit ? '已更新摘录' : '已保存新摘录', 'success');
+          }}
+          onNotify={notify}
+        />
+      )}
+
+      {/* Word Detail & Cross-Language Cognate + Source Excerpts Sheet */}
       <WordDetailSheet
         item={currentDetailItem}
         allItems={allItems}
+        linkedExcerpts={linkedExcerptsForDetailWord}
         speechRate={settings.speechRate}
         canGoBack={detailStack.length > 1}
         onGoBack={goBackDetail}
         onNavigateItem={navigateDetail}
+        onOpenExcerpt={pushExcerptDetail}
         onEdit={(item) => {
           setDetailStack([]);
           openEdit(item);
         }}
         onDeleteItem={handleDeleteVocabWithUndo}
         onClose={() => setDetailStack([])}
+        onNotify={notify}
+      />
+
+      {/* Full Excerpt Detail & Grammar / Phrase Notes Sheet */}
+      <ExcerptDetailSheet
+        key={currentDetailExcerpt?.id ?? 'no-excerpt'}
+        excerpt={currentDetailExcerpt}
+        linkedWords={linkedWordsForDetailExcerpt}
+        speechRate={settings.speechRate}
+        canGoBack={detailStack.length > 1}
+        onGoBack={goBackDetail}
+        onClose={() => setDetailStack([])}
+        onEdit={openEditExcerpt}
+        onDelete={handleDeleteExcerptWithUndo}
+        onOpenWord={navigateDetail}
+        onDataChanged={bumpNowTick}
         onNotify={notify}
       />
     </div>

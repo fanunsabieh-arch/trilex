@@ -34,6 +34,7 @@ import { CloudSyncCard, type CloudSyncState } from './CloudSyncCard';
 
 interface StatsSettingsViewProps {
   allItems: VocabItem[];
+  excerptsCount?: number;
   reviewLogs: ReviewLogEntry[];
   nowTick: number;
   settings: AppSettings;
@@ -64,6 +65,7 @@ const VOICE_SAMPLES: Record<Lang, string> = {
 
 export function StatsSettingsView({
   allItems,
+  excerptsCount = 0,
   reviewLogs,
   nowTick,
   settings,
@@ -210,10 +212,13 @@ export function StatsSettingsView({
       a.remove();
       URL.revokeObjectURL(url);
       recordBackupSuccess(payload.vocab.length);
+      const exportedExCount = payload.excerpts?.length ?? 0;
+      const summaryLabel =
+        exportedExCount > 0
+          ? `${payload.vocab.length} 个词条、${exportedExCount} 条摘录`
+          : `${payload.vocab.length} 个词条`;
       onNotify(
-        exportedFromCloud
-          ? `已导出云端最新 ${payload.vocab.length} 个词条备份`
-          : `已导出 ${payload.vocab.length} 个词条备份`,
+        exportedFromCloud ? `已导出云端最新 ${summaryLabel}备份` : `已导出 ${summaryLabel}备份`,
         'success',
       );
     } catch (err) {
@@ -229,8 +234,12 @@ export function StatsSettingsView({
       const text = await file.text();
       const parsed = JSON.parse(text);
       const res = await importBackupPayload(parsed, importMode);
+      const countText =
+        res.excerptCount > 0
+          ? `${res.vocabCount} 个词条与 ${res.excerptCount} 条摘录`
+          : `${res.vocabCount} 个词条`;
       onNotify(
-        `成功${importMode === 'merge' ? '合并' : '覆盖'}导入 ${res.vocabCount} 个词条`,
+        `成功${importMode === 'merge' ? '合并' : '覆盖'}导入 ${countText}`,
         'success',
       );
     } catch (err) {
@@ -317,7 +326,7 @@ export function StatsSettingsView({
             </div>
           </div>
           <span className="font-mono-tech text-xs text-[var(--text-muted)]">
-            词库总计 {allItems.length}
+            词库 {allItems.length} · 摘录 {excerptsCount}
           </span>
         </div>
 
@@ -692,7 +701,10 @@ export function StatsSettingsView({
       </div>
 
       {/* Local-First Data Backup & Restore */}
-      <div className="space-y-3 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+      <div
+        id="backup-settings"
+        className="space-y-3 rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+      >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
             <Database className="h-4 w-4 text-[var(--ja-accent)]" />
@@ -781,8 +793,8 @@ export function StatsSettingsView({
             <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs">
               <span className="text-rose-300">
                 {confirmAction === 'reset'
-                  ? '确定恢复为 15 个示例词条？（现有数据将被替换）'
-                  : '确定清空所有词条与复习记录？此操作不可撤回'}
+                  ? '确定恢复为 15 个示例词条？（现有词条将被替换，摘录保留）'
+                  : '确定清空所有词条、摘录与复习记录？此操作不可撤回'}
               </span>
               <div className="flex shrink-0 gap-1.5">
                 <button

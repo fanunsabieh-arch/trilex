@@ -1,11 +1,13 @@
 import {
   ArrowLeft,
   Check,
+  ChevronRight,
   Flame,
   Link2,
   Pencil,
   Plus,
   RotateCcw,
+  ScrollText,
   Search,
   Trash2,
   Volume2,
@@ -25,7 +27,8 @@ import {
   getRetrievability,
 } from '../../services/fsrsService';
 import { speakText } from '../../services/ttsService';
-import type { EnMeta, JaMeta, KoMeta, VocabItem, WordStatus } from '../../types/vocab';
+import type { EnMeta, ExcerptItem, JaMeta, KoMeta, VocabItem, WordStatus } from '../../types/vocab';
+import { getExcerptDisplayTitle } from '../../utils/excerptUtils';
 import {
   EN_REGISTER_LABELS,
   findSmartCognateCandidates,
@@ -40,10 +43,12 @@ import { SpeakButton } from '../shared/SpeakButton';
 interface WordDetailSheetProps {
   item: VocabItem | null;
   allItems: VocabItem[];
+  linkedExcerpts?: ExcerptItem[];
   speechRate: number;
   canGoBack: boolean;
   onGoBack: () => void;
   onNavigateItem: (item: VocabItem) => void;
+  onOpenExcerpt?: (excerpt: ExcerptItem) => void;
   onEdit: (item: VocabItem) => void;
   onDeleteItem: (item: VocabItem) => void;
   onClose: () => void;
@@ -53,10 +58,12 @@ interface WordDetailSheetProps {
 export function WordDetailSheet({
   item,
   allItems,
+  linkedExcerpts = [],
   speechRate,
   canGoBack,
   onGoBack,
   onNavigateItem,
+  onOpenExcerpt,
   onEdit,
   onDeleteItem,
   onClose,
@@ -218,6 +225,14 @@ export function WordDetailSheet({
                 >
                   {item.term}
                 </h2>
+                {item.needs_completion && (
+                  <span
+                    data-testid="word-needs-completion-badge"
+                    className="rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-400"
+                  >
+                    待补全
+                  </span>
+                )}
                 {item.lang === 'en' && (item.meta as EnMeta).phonetic && (
                   <span className="font-mono-tech text-sm text-[var(--text-secondary)]">
                     {(item.meta as EnMeta).phonetic}
@@ -462,6 +477,60 @@ export function WordDetailSheet({
               </div>
             )}
           </div>
+
+          {/* Source Excerpts Section (only rendered when linked excerpts exist) */}
+          {linkedExcerpts.length > 0 && (
+            <div
+              data-testid="word-source-excerpts"
+              className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/75 p-3.5"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                <ScrollText className="h-3.5 w-3.5 text-[var(--en-accent)]" />
+                出处摘录 ({linkedExcerpts.length})
+              </div>
+              <div className="space-y-2">
+                {linkedExcerpts.map((ex) => {
+                  const exCfg = LANG_CONFIG[ex.lang];
+                  const titleInfo = getExcerptDisplayTitle(ex);
+                  return (
+                    <button
+                      key={ex.id}
+                      type="button"
+                      data-testid="word-source-excerpt-card"
+                      onClick={() => onOpenExcerpt?.(ex)}
+                      className="group flex w-full items-start justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-left transition active:scale-[0.99] hover:border-[var(--border-strong)]"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <LangBadge lang={ex.lang} size="xs" />
+                          <span
+                            lang={titleInfo.isFallback ? exCfg.htmlLang : undefined}
+                            className={`${
+                              titleInfo.isFallback ? exCfg.fontClass : 'font-zh'
+                            } line-clamp-1 text-xs font-bold text-[var(--text-primary)]`}
+                          >
+                            {titleInfo.text}
+                          </span>
+                          {ex.source && (
+                            <span className="truncate rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                              {ex.source}
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          lang={exCfg.htmlLang}
+                          className={`${exCfg.fontClass} line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]`}
+                        >
+                          {ex.originalText}
+                        </p>
+                      </div>
+                      <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[var(--text-muted)] transition group-hover:text-[var(--text-primary)]" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Cross-Language Bidirectional Cognate Constellation */}
           <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/70 p-3.5">

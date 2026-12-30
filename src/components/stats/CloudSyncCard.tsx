@@ -456,7 +456,7 @@ export function CloudSyncCard({
             </div>
 
             <p className="font-zh text-[11px] leading-relaxed text-[var(--text-muted)]">
-              生成个人专用令牌供 Muse 批量直写生词到你的云端词库（数据库仅存 SHA-256 哈希，随时可吊销）。
+              生成个人专用令牌供 Muse 批量直写生词与摘录到你的云端词库（数据库仅存 SHA-256 哈希，随时可吊销）。
             </p>
 
             {/* Label Input + Generate / Regenerate Buttons */}
