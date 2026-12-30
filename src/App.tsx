@@ -949,13 +949,13 @@ export default function App() {
       {/* Global Toast */}
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
-      {/* Top iOS Anti-Blur Header: Apple-style 2-row layout (Row 1 brand smoothly collapses while searching) */}
+      {/* Top iOS Anti-Blur Header: solid opaque bg matching theme-color + generous safe-top clearance */}
       <header
         ref={headerRef}
-        className="ios-glass z-[60] shrink-0 border-b border-[var(--border-subtle)] pt-safe"
+        className="z-[60] shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] pt-safe"
       >
         <div
-          className={`mx-auto max-w-2xl px-4 pt-1 transition-[padding] duration-250 ease-out ${
+          className={`mx-auto max-w-2xl px-4 pt-1.5 transition-[padding] duration-250 ease-out ${
             hideSearchBar ? 'pb-2' : 'pb-2.5'
           }`}
         >
@@ -1049,7 +1049,7 @@ export default function App() {
                       <span
                         aria-hidden="true"
                         title="建议导出 JSON 备份"
-                        className="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-[var(--bg-base)]"
+                        className="pointer-events-none absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-[var(--bg-surface)]"
                       />
                     )}
                   </button>

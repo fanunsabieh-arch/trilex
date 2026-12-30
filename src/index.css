@@ -184,8 +184,8 @@ input[type="search"]::-webkit-search-decoration {
 }
 
 /* iOS Safe Area Helpers
-   On mobile & standalone PWA, add +0.875rem below safe-area-inset-top to push the header
-   completely clear of iOS status-bar progressive blur (while keeping 0 extra gap on desktop). */
+   On mobile & standalone PWA, add +1.85rem below safe-area-inset-top to push the header Row 1
+   completely clear of iOS 26 status-bar progressive blur (while keeping 0 extra gap on desktop). */
 .pt-safe,
 .safe-top {
   padding-top: env(safe-area-inset-top, 0px);
@@ -193,8 +193,12 @@ input[type="search"]::-webkit-search-decoration {
 @media (max-width: 767px), (display-mode: standalone) {
   .pt-safe,
   .safe-top {
-    padding-top: calc(env(safe-area-inset-top, 0px) + 0.875rem);
+    padding-top: calc(env(safe-area-inset-top, 0px) + 1.85rem);
   }
+}
+html.ios-standalone .pt-safe,
+html.ios-standalone .safe-top {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 1.85rem);
 }
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
