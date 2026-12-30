@@ -184,10 +184,21 @@ input[type="search"]::-webkit-search-decoration {
 }
 
 /* iOS Safe Area Helpers
-   Avoid header row sitting flush against the status bar / system progressive blur zone. */
+   Nudge header just clear of the iOS status-bar progressive blur zone on mobile/PWA
+   without wasting vertical space (desktop stays compact). */
 .pt-safe,
 .safe-top {
-  padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+@media (max-width: 767px), (display-mode: standalone) {
+  .pt-safe,
+  .safe-top {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 1.35rem);
+  }
+}
+html.ios-standalone .pt-safe,
+html.ios-standalone .safe-top {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 1.35rem);
 }
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
