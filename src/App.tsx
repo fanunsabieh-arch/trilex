@@ -949,13 +949,13 @@ export default function App() {
       {/* Global Toast */}
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
-      {/* Top iOS Anti-Blur Header: solid opaque bg matching theme-color + generous safe-top clearance */}
+      {/* Top iOS Anti-Blur Header: solid opaque bg matching theme-color + snug safe-top spacing */}
       <header
         ref={headerRef}
         className="z-[60] shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] pt-safe"
       >
         <div
-          className={`mx-auto max-w-2xl px-4 pt-1.5 transition-[padding] duration-250 ease-out ${
+          className={`mx-auto max-w-2xl px-4 pt-1 transition-[padding] duration-250 ease-out ${
             hideSearchBar ? 'pb-2' : 'pb-2.5'
           }`}
         >
