@@ -13,11 +13,17 @@ import {
   type JaMeta,
   type KoMeta,
   type Lang,
+  type PosTag,
   type ReviewLogEntry,
   type VocabItem,
   type WordStatus,
 } from '../types/vocab';
 import { getLocalDayKey, normalizeTerm } from '../utils/langUtils';
+import {
+  inferPosForVocabItem,
+  isOnlyFallbackOtherPos,
+  normalizePosList,
+} from '../utils/posUtils';
 import { createSeedVocabItems } from './seedData';
 
 interface MetaRecord {
@@ -408,6 +414,7 @@ export interface CaptureWordInput {
   meaning: string;
   status: WordStatus;
   meta: VocabItem['meta'];
+  pos?: PosTag[];
   context?: {
     sentence: string;
     translation?: string;
@@ -454,6 +461,22 @@ export async function captureWord(input: CaptureWordInput): Promise<CaptureResul
     const mergedLinkedIds = Array.from(
       new Set([...existing.linkedIds, ...(input.linkedIds ?? [])].filter((id) => id !== existing.id)),
     );
+    const inputPos = normalizePosList(input.pos);
+    const existingPos = normalizePosList(existing.pos);
+    const resolvedPos =
+      existingPos.length > 0 && !isOnlyFallbackOtherPos(existingPos)
+        ? existingPos
+        : inputPos.length > 0
+          ? inputPos
+          : existingPos.length > 0
+            ? existingPos
+            : inferPosForVocabItem({
+                lang: existing.lang,
+                term: existing.term,
+                meaning: existing.meaning || trimmedMeaning,
+                meta: existing.meta,
+                tags: mergedTags,
+              });
 
     const updated: VocabItem = {
       ...existing,
@@ -461,6 +484,7 @@ export async function captureWord(input: CaptureWordInput): Promise<CaptureResul
       encounterCount: existing.encounterCount + 1,
       contexts: mergedContexts,
       tags: mergedTags,
+      pos: resolvedPos,
       linkedIds: mergedLinkedIds,
       // If archived word is encountered again, gently revive to inbox so user notices
       status: existing.status === 'archived' ? 'inbox' : existing.status,
@@ -484,6 +508,18 @@ export async function captureWord(input: CaptureWordInput): Promise<CaptureResul
 
   const id = createId('w');
   const validLinkedIds = Array.from(new Set((input.linkedIds ?? []).filter((lid) => lid !== id)));
+  const cleanTags = Array.from(new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+  const normalizedInputPos = normalizePosList(input.pos);
+  const finalPos =
+    normalizedInputPos.length > 0
+      ? normalizedInputPos
+      : inferPosForVocabItem({
+          lang: input.lang,
+          term: trimmedTerm,
+          meaning: trimmedMeaning,
+          meta: input.meta,
+          tags: cleanTags,
+        });
 
   const item: VocabItem = {
     id,
@@ -494,7 +530,8 @@ export async function captureWord(input: CaptureWordInput): Promise<CaptureResul
     encounterCount: 1,
     contexts: newContext ? [newContext] : [],
     linkedIds: validLinkedIds,
-    tags: Array.from(new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))),
+    tags: cleanTags,
+    pos: finalPos,
     meta: input.meta,
     fsrs: createInitialFsrs(now),
     createdAt: now,
@@ -837,6 +874,7 @@ export async function deleteVocabItemWithSnapshot(id: string): Promise<DeletedVo
         contexts: target.contexts.map((c) => ({ ...c })),
         linkedIds: [...target.linkedIds],
         tags: [...target.tags],
+        pos: target.pos ? target.pos.map((p) => ({ ...p })) : undefined,
         meta: { ...target.meta },
         fsrs: { ...target.fsrs },
       },
@@ -990,6 +1028,7 @@ export interface SaveExcerptInput {
   note?: string;
   tags?: string[];
   grammarNotes?: GrammarNote[];
+  pinned?: boolean;
   wordIds?: string[];
 }
 
@@ -1031,6 +1070,7 @@ export async function createExcerpt(input: SaveExcerptInput): Promise<ExcerptIte
     note: input.note?.replace(/\r\n/g, '\n').trim() || undefined,
     tags: normalizeTagsList(input.tags),
     grammarNotes: normalizeGrammarNotesList(input.grammarNotes),
+    pinned: Boolean(input.pinned),
     createdAt: now,
     updatedAt: now,
   };
@@ -1095,6 +1135,7 @@ export async function updateExcerpt(
         'grammarNotes' in fields
           ? normalizeGrammarNotesList(fields.grammarNotes)
           : current.grammarNotes,
+      pinned: 'pinned' in fields ? Boolean(fields.pinned) : Boolean(current.pinned),
       updatedAt: Math.max(now, current.updatedAt + 1),
     };
 
@@ -1173,6 +1214,47 @@ export async function deleteGrammarNoteFromExcerpt(
   return updateExcerpt(excerptId, { grammarNotes: nextNotes });
 }
 
+export async function toggleExcerptPin(id: string): Promise<ExcerptItem | undefined> {
+  const current = await db.excerpts.get(id);
+  if (!current) return undefined;
+  return updateExcerpt(id, { pinned: !current.pinned });
+}
+
+/**
+ * Safely backfill missing `pos` on existing vocabulary items.
+ * Strictly ONLY populates `pos` when absent/empty, never altering FSRS progress,
+ * review schedule, contexts, status, meaning, source, tags, or metadata.
+ */
+export async function backfillExistingVocabPos(): Promise<{
+  scanned: number;
+  updated: number;
+  updatedItems: VocabItem[];
+}> {
+  const all = await db.vocab.toArray();
+  const now = Date.now();
+  const toUpdate: VocabItem[] = [];
+
+  for (const item of all) {
+    const existingPos = normalizePosList(item.pos);
+    if (existingPos.length > 0) continue;
+    const inferred = inferPosForVocabItem(item);
+    toUpdate.push({
+      ...item,
+      pos: inferred,
+      updatedAt: Math.max(now, item.updatedAt + 1),
+    });
+  }
+
+  if (toUpdate.length > 0) {
+    await db.transaction('rw', db.vocab, async () => {
+      await db.vocab.bulkPut(toUpdate);
+    });
+    emitVocabMutation({ type: 'upsert', items: toUpdate });
+  }
+
+  return { scanned: all.length, updated: toUpdate.length, updatedItems: toUpdate };
+}
+
 export interface DeletedExcerptSnapshot {
   excerpt: ExcerptItem;
   wordIds: string[];
@@ -1245,6 +1327,7 @@ export async function findOrCreateWordForExcerpt(input: {
   term: string;
   meaning?: string;
   meta?: VocabItem['meta'];
+  pos?: PosTag[];
   context?: { sentence: string; translation?: string; source?: string };
   tags?: string[];
   needsCompletion?: boolean;
@@ -1258,11 +1341,26 @@ export async function findOrCreateWordForExcerpt(input: {
   const now = Date.now();
   const id = createId('w');
   const trimmedSentence = input.context?.sentence?.trim();
+  const cleanTags = normalizeTagsList(input.tags);
+  const resolvedMeta = input.meta ?? createEmptyMeta(input.lang);
+  const resolvedMeaning = input.meaning?.trim() ?? '';
+  const inputPos = normalizePosList(input.pos);
+  const finalPos =
+    inputPos.length > 0
+      ? inputPos
+      : inferPosForVocabItem({
+          lang: input.lang,
+          term: cleanTerm,
+          meaning: resolvedMeaning,
+          meta: resolvedMeta,
+          tags: cleanTags,
+        });
+
   const newItem: VocabItem = {
     id,
     lang: input.lang,
     term: cleanTerm,
-    meaning: input.meaning?.trim() ?? '',
+    meaning: resolvedMeaning,
     status: 'active',
     encounterCount: 1,
     contexts: trimmedSentence
@@ -1277,8 +1375,9 @@ export async function findOrCreateWordForExcerpt(input: {
         ]
       : [],
     linkedIds: [],
-    tags: normalizeTagsList(input.tags),
-    meta: input.meta ?? createEmptyMeta(input.lang),
+    tags: cleanTags,
+    pos: finalPos,
+    meta: resolvedMeta,
     fsrs: createInitialFsrs(now),
     createdAt: now,
     updatedAt: now,
@@ -1316,13 +1415,18 @@ export async function exportBackupPayload(): Promise<BackupPayload> {
     loadSettings(),
   ]);
   const vocab = rawVocab.map((item) => {
-    if ('cloudId' in item) {
-      const cleaned = { ...item };
+    const cleaned = { ...item };
+    if ('cloudId' in cleaned) {
       delete cleaned.cloudId;
-      return cleaned;
     }
-    return item;
+    const normPos = normalizePosList(cleaned.pos);
+    cleaned.pos = normPos.length > 0 ? normPos : inferPosForVocabItem(cleaned);
+    return cleaned;
   });
+  const normalizedExcerpts: ExcerptItem[] = excerpts.map((ex) => ({
+    ...ex,
+    pinned: Boolean(ex.pinned),
+  }));
   const excerptWords: BackupExcerptWordRecord[] = rawLinks.map((l) => ({
     excerptId: l.excerptId,
     wordId: l.wordId,
@@ -1334,7 +1438,7 @@ export async function exportBackupPayload(): Promise<BackupPayload> {
     exportedAt: Date.now(),
     vocab,
     reviewLogs,
-    excerpts,
+    excerpts: normalizedExcerpts,
     excerptWords,
     settings,
   };
@@ -1398,6 +1502,7 @@ function normalizeImportedExcerpt(
           : undefined,
       tags: normalizeTagsList(Array.isArray(obj.tags) ? (obj.tags as string[]) : []),
       grammarNotes: normalizeGrammarNotesList(rawGrammar as GrammarNote[]),
+      pinned: Boolean(obj.pinned),
       createdAt: rawCreated,
       updatedAt: rawUpdated,
     },
@@ -1416,15 +1521,23 @@ export async function importBackupPayload(
     throw new Error('备份文件缺少 vocab 词库数组');
   }
 
-  // Basic sanity check on items
-  const validVocab = data.vocab.filter(
-    (item): item is VocabItem =>
-      Boolean(item) &&
-      typeof item.id === 'string' &&
-      (item.lang === 'ja' || item.lang === 'en' || item.lang === 'ko') &&
-      typeof item.term === 'string' &&
-      item.fsrs !== undefined,
-  );
+  // Basic sanity check on items + normalize/infer POS for legacy backups without modifying FSRS
+  const validVocab = data.vocab
+    .filter(
+      (item): item is VocabItem =>
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        (item.lang === 'ja' || item.lang === 'en' || item.lang === 'ko') &&
+        typeof item.term === 'string' &&
+        item.fsrs !== undefined,
+    )
+    .map((item) => {
+      const normPos = normalizePosList(item.pos);
+      return {
+        ...item,
+        pos: normPos.length > 0 ? normPos : inferPosForVocabItem(item),
+      };
+    });
 
   const validLogs = Array.isArray(data.reviewLogs)
     ? data.reviewLogs.filter(

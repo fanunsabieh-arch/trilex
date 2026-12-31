@@ -177,6 +177,7 @@ export function AiImportSheet({
           meaning: item.meaning,
           status: targetStatus,
           meta: item.meta,
+          pos: item.pos,
           context: ex
             ? { sentence: ex.sentence, translation: ex.translation, source: ex.source }
             : undefined,

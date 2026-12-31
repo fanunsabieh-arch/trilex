@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Loader2,
   NotebookPen,
+  Pin,
   Plus,
   ScrollText,
   Search,
@@ -23,6 +24,7 @@ interface ExcerptsViewProps {
   cloudSyncing: boolean;
   onOpenExcerpt: (excerpt: ExcerptItem) => void;
   onCreateExcerpt: (initialLang?: Lang) => void;
+  onTogglePin: (excerpt: ExcerptItem) => void;
 }
 
 export function ExcerptsView({
@@ -33,6 +35,7 @@ export function ExcerptsView({
   cloudSyncing,
   onOpenExcerpt,
   onCreateExcerpt,
+  onTogglePin,
 }: ExcerptsViewProps) {
   const [langFilter, setLangFilter] = useState<'all' | Lang>('all');
   const [query, setQuery] = useState('');
@@ -98,7 +101,14 @@ export function ExcerptsView({
         }
         return false;
       })
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
+      .sort((a, b) => {
+        const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        if (pinDiff !== 0) return pinDiff;
+        if (a.pinned && b.pinned) {
+          return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt;
+        }
+        return b.createdAt - a.createdAt || b.updatedAt - a.updatedAt;
+      });
   }, [langScopedExcerpts, activeTagFilter, query]);
 
   const handleSelectLang = (next: 'all' | Lang) => {
@@ -340,7 +350,9 @@ export function ExcerptsView({
                 role="button"
                 tabIndex={0}
                 data-testid="excerpt-card"
+                data-excerpt-id={ex.id}
                 data-excerpt-lang={ex.lang}
+                data-excerpt-pinned={ex.pinned ? 'true' : 'false'}
                 onClick={() => onOpenExcerpt(ex)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -348,7 +360,11 @@ export function ExcerptsView({
                     onOpenExcerpt(ex);
                   }
                 }}
-                className="group relative cursor-pointer overflow-hidden rounded-[22px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 pl-5 shadow-xs transition active:scale-[0.99] hover:border-[var(--border-strong)] sm:p-5 sm:pl-6"
+                className={`group relative cursor-pointer overflow-hidden rounded-[22px] border p-4 pl-5 shadow-xs transition active:scale-[0.99] sm:p-5 sm:pl-6 ${
+                  ex.pinned
+                    ? 'border-amber-500/45 bg-amber-500/[0.045] hover:border-amber-400/70'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                }`}
               >
                 {/* Left Language Semantic Rail */}
                 <span
@@ -358,22 +374,51 @@ export function ExcerptsView({
                 />
 
                 <div className="space-y-2.5">
-                  {/* Top Meta Row: Lang Badge + Source + Created Time */}
+                  {/* Top Meta Row: Lang Badge + Pin Marker + Source + Time + Quick Pin Action */}
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
                       <LangBadge lang={ex.lang} variant="native" size="xs" />
+                      {ex.pinned && (
+                        <span
+                          data-testid="excerpt-pinned-badge"
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500 dark:text-amber-400"
+                        >
+                          <Pin className="h-2.5 w-2.5 fill-current" />
+                          置顶
+                        </span>
+                      )}
                       {ex.source && (
                         <span className="truncate rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
                           {ex.source}
                         </span>
                       )}
                     </div>
-                    <time
-                      dateTime={new Date(ex.createdAt).toISOString()}
-                      className="font-mono-tech shrink-0 text-[11px] text-[var(--text-muted)]"
-                    >
-                      {formatExcerptDate(ex.createdAt, nowTick)}
-                    </time>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <time
+                        dateTime={new Date(ex.createdAt).toISOString()}
+                        className="font-mono-tech shrink-0 text-[11px] text-[var(--text-muted)]"
+                      >
+                        {formatExcerptDate(ex.createdAt, nowTick)}
+                      </time>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTogglePin(ex);
+                        }}
+                        aria-label={ex.pinned ? '取消置顶' : '置顶摘录'}
+                        aria-pressed={Boolean(ex.pinned)}
+                        title={ex.pinned ? '取消置顶' : '置顶摘录'}
+                        data-testid="excerpt-card-pin-btn"
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition active:scale-90 ${
+                          ex.pinned
+                            ? 'border-amber-500/45 bg-amber-500/15 text-amber-500 dark:text-amber-400'
+                            : 'border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <Pin className={`h-3.5 w-3.5 ${ex.pinned ? 'fill-current' : ''}`} />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Card Title (explicit title or first line of originalText) */}

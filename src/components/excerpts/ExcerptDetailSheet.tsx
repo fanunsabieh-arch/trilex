@@ -6,6 +6,7 @@ import {
   Columns2,
   NotebookPen,
   Pencil,
+  Pin,
   Plus,
   StickyNote,
   Trash2,
@@ -35,6 +36,7 @@ interface ExcerptDetailSheetProps {
   onGoBack: () => void;
   onClose: () => void;
   onEdit: (excerpt: ExcerptItem) => void;
+  onTogglePin: (excerpt: ExcerptItem) => void;
   onDelete: (excerpt: ExcerptItem) => void;
   onOpenWord: (word: VocabItem) => void;
   onDataChanged: () => void;
@@ -49,6 +51,7 @@ export function ExcerptDetailSheet({
   onGoBack,
   onClose,
   onEdit,
+  onTogglePin,
   onDelete,
   onOpenWord,
   onDataChanged,
@@ -161,6 +164,20 @@ export function ExcerptDetailSheet({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              onClick={() => onTogglePin(excerpt)}
+              aria-pressed={Boolean(excerpt.pinned)}
+              data-testid="excerpt-detail-pin-btn"
+              className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition active:scale-95 ${
+                excerpt.pinned
+                  ? 'border-amber-500/45 bg-amber-500/15 text-amber-500 dark:text-amber-400'
+                  : 'border-transparent bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+              }`}
+            >
+              <Pin className={`h-3.5 w-3.5 ${excerpt.pinned ? 'fill-current' : ''}`} />
+              {excerpt.pinned ? '已置顶' : '置顶'}
+            </button>
+            <button
+              type="button"
               onClick={() => onEdit(excerpt)}
               data-testid="excerpt-detail-edit-btn"
               className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-3 text-xs font-medium text-[var(--text-primary)] active:scale-95"
@@ -204,6 +221,12 @@ export function ExcerptDetailSheet({
               </h2>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                {excerpt.pinned && (
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-500 dark:text-amber-400">
+                    <Pin className="h-3 w-3 fill-current" />
+                    已置顶
+                  </span>
+                )}
                 {excerpt.source && (
                   <span className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-medium text-[var(--text-secondary)]">
                     出处：{excerpt.source}

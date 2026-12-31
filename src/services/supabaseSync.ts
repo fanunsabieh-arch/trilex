@@ -27,6 +27,7 @@ import {
   type WordStatus,
 } from '../types/vocab';
 import { normalizeTerm } from '../utils/langUtils';
+import { arePosListsEqual, normalizePosList } from '../utils/posUtils';
 import { createInitialFsrs } from './fsrsService';
 
 export interface CloudWordRow {
@@ -50,6 +51,7 @@ export interface CloudExcerptRow {
   note: string | null;
   tags: string[] | null;
   grammar_notes: unknown;
+  pinned?: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -105,6 +107,25 @@ export function isExcerptsTableMissingError(err: unknown): boolean {
     (msg.includes('does not exist') ||
       msg.includes('could not find the table') ||
       msg.includes('schema cache'))
+  );
+}
+
+export function isExcerptPinnedColumnMissingError(err: unknown): boolean {
+  const msg = String(
+    err && typeof err === 'object' && 'message' in err
+      ? (err as { message?: unknown }).message
+      : err ?? '',
+  ).toLowerCase();
+  const code = String(
+    err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : '',
+  ).toUpperCase();
+  if (!msg.includes('pinned')) return false;
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the') ||
+    msg.includes('schema cache')
   );
 }
 
@@ -274,6 +295,7 @@ export function hydrateCloudRowToVocabItem(row: CloudWordRow): VocabItem | null 
       : row.id || createId('w');
 
   const needsCompletion = data.needs_completion === true;
+  const parsedPos = normalizePosList(data.pos);
 
   return {
     id,
@@ -292,6 +314,7 @@ export function hydrateCloudRowToVocabItem(row: CloudWordRow): VocabItem | null 
     tags: Array.isArray(data.tags)
       ? data.tags.map((x) => String(x).trim()).filter(Boolean)
       : [],
+    ...(parsedPos.length > 0 ? { pos: parsedPos } : {}),
     meta: normalizeMeta(lang, data.meta),
     fsrs: normalizeFsrs(data.fsrs, createdAt),
     createdAt,
@@ -364,6 +387,7 @@ export function hydrateCloudRowToExcerptItem(row: CloudExcerptRow): ExcerptItem 
       ? Array.from(new Set(row.tags.map((t) => String(t).trim()).filter(Boolean)))
       : [],
     grammarNotes: normalizeCloudGrammarNotes(row.grammar_notes),
+    pinned: Boolean(row.pinned),
     createdAt,
     updatedAt,
   };
@@ -383,6 +407,7 @@ export function excerptItemToCloudRow(
   note: string | null;
   tags: string[];
   grammar_notes: GrammarNote[];
+  pinned: boolean;
   created_at: string;
   updated_at: string;
 } {
@@ -397,9 +422,25 @@ export function excerptItemToCloudRow(
     note: item.note?.trim() || null,
     tags: item.tags,
     grammar_notes: item.grammarNotes,
+    pinned: Boolean(item.pinned),
     created_at: new Date(item.createdAt || Date.now()).toISOString(),
     updated_at: new Date(item.updatedAt || Date.now()).toISOString(),
   };
+}
+
+async function upsertExcerptsRowsCompat(
+  client: SupabaseClient,
+  userId: string,
+  items: ExcerptItem[],
+): Promise<{ error: { message?: string; code?: string } | null }> {
+  const rows = items.map((ex) => excerptItemToCloudRow(userId, ex));
+  const { error } = await client.from('excerpts').upsert(rows, { onConflict: 'id' });
+  if (error && isExcerptPinnedColumnMissingError(error)) {
+    const legacyRows = rows.map(({ pinned: _ignored, ...rest }) => rest);
+    const retry = await client.from('excerpts').upsert(legacyRows, { onConflict: 'id' });
+    return { error: retry.error };
+  }
+  return { error };
 }
 
 /**
@@ -736,8 +777,11 @@ export async function flushPendingSyncQueue(
         const BATCH_SIZE = 50;
         for (let i = 0; i < exUpserts.length; i += BATCH_SIZE) {
           const slice = exUpserts.slice(i, i + BATCH_SIZE);
-          const rows = slice.map((r) => excerptItemToCloudRow(userId, r.excerpt!));
-          const { error } = await client.from('excerpts').upsert(rows, { onConflict: 'id' });
+          const { error } = await upsertExcerptsRowsCompat(
+            client,
+            userId,
+            slice.map((r) => r.excerpt!),
+          );
           if (error) {
             if (isExcerptsTableMissingError(error)) {
               excerptsTableMissing = true;
@@ -800,14 +844,34 @@ async function fetchAllRemoteRows(
 async function fetchAllRemoteExcerpts(
   client: SupabaseClient,
   userId: string,
-): Promise<{ excerpts: CloudExcerptRow[]; links: CloudExcerptWordRow[] }> {
-  const { data: exData, error: exError } = await client
+): Promise<{ excerpts: CloudExcerptRow[]; links: CloudExcerptWordRow[]; pinnedSupported: boolean }> {
+  let pinnedSupported = true;
+  let exData: unknown[] | null = null;
+  let exError: { message?: string; code?: string } | null = null;
+
+  const firstAttempt = await client
     .from('excerpts')
     .select(
-      'id, user_id, language, title, original_text, translation, source, note, tags, grammar_notes, created_at, updated_at',
+      'id, user_id, language, title, original_text, translation, source, note, tags, grammar_notes, pinned, created_at, updated_at',
     )
     .eq('user_id', userId)
     .order('updated_at', { ascending: false });
+
+  if (firstAttempt.error && isExcerptPinnedColumnMissingError(firstAttempt.error)) {
+    pinnedSupported = false;
+    const fallback = await client
+      .from('excerpts')
+      .select(
+        'id, user_id, language, title, original_text, translation, source, note, tags, grammar_notes, created_at, updated_at',
+      )
+      .eq('user_id', userId)
+      .order('updated_at', { ascending: false });
+    exData = fallback.data;
+    exError = fallback.error;
+  } else {
+    exData = firstAttempt.data;
+    exError = firstAttempt.error;
+  }
 
   if (exError) {
     throw exError;
@@ -815,7 +879,7 @@ async function fetchAllRemoteExcerpts(
 
   const excerpts = (exData ?? []) as CloudExcerptRow[];
   if (excerpts.length === 0) {
-    return { excerpts: [], links: [] };
+    return { excerpts: [], links: [], pinnedSupported };
   }
 
   const { data: linkData, error: linkError } = await client
@@ -829,6 +893,7 @@ async function fetchAllRemoteExcerpts(
   return {
     excerpts,
     links: (linkData ?? []) as CloudExcerptWordRow[],
+    pinnedSupported,
   };
 }
 
@@ -853,21 +918,26 @@ function pickInitialMergeWinner(local: VocabItem, remote: VocabItem): {
   }
 
   const base = localWon ? local : remote;
+  const loser = localWon ? remote : local;
   const mergedEncounter = Math.max(local.encounterCount, remote.encounterCount);
   const needsEncounterBump = mergedEncounter > base.encounterCount;
+  const needsPosCarry =
+    (!base.pos || base.pos.length === 0) && Array.isArray(loser.pos) && loser.pos.length > 0;
 
-  const winner: VocabItem = needsEncounterBump
-    ? {
-        ...base,
-        encounterCount: mergedEncounter,
-        updatedAt: Math.max(local.updatedAt, remote.updatedAt),
-        ...(remote.cloudId ? { cloudId: remote.cloudId } : {}),
-      }
-    : remote.cloudId && base.cloudId !== remote.cloudId
-      ? { ...base, cloudId: remote.cloudId }
-      : base;
+  const winner: VocabItem =
+    needsEncounterBump || needsPosCarry
+      ? {
+          ...base,
+          encounterCount: mergedEncounter,
+          ...(needsPosCarry ? { pos: loser.pos } : {}),
+          updatedAt: Math.max(local.updatedAt, remote.updatedAt),
+          ...(remote.cloudId ? { cloudId: remote.cloudId } : {}),
+        }
+      : remote.cloudId && base.cloudId !== remote.cloudId
+        ? { ...base, cloudId: remote.cloudId }
+        : base;
 
-  return { winner, localWon: localWon || needsEncounterBump };
+  return { winner, localWon: localWon || needsEncounterBump || needsPosCarry };
 }
 
 /**
@@ -1147,8 +1217,7 @@ export async function migrateAndMergeOnLogin(
     // Upload local-only & local-winning excerpts
     for (let i = 0; i < excerptsToUpload.length; i += BATCH_SIZE) {
       const slice = excerptsToUpload.slice(i, i + BATCH_SIZE);
-      const payload = slice.map((ex) => excerptItemToCloudRow(userId, ex));
-      const { error } = await client.from('excerpts').upsert(payload, { onConflict: 'id' });
+      const { error } = await upsertExcerptsRowsCompat(client, userId, slice);
       if (error) {
         throw new Error(error.message || '上传本地摘录失败');
       }
@@ -1204,6 +1273,7 @@ function areExcerptsSnapshotsEqual(
       p.translation !== n.translation ||
       p.source !== n.source ||
       p.note !== n.note ||
+      Boolean(p.pinned) !== Boolean(n.pinned) ||
       p.tags.length !== n.tags.length ||
       p.grammarNotes.length !== n.grammarNotes.length
     ) {
@@ -1304,6 +1374,7 @@ export async function pullLatestFromCloud(
         prev.fsrs.due !== item.fsrs.due ||
         prev.encounterCount !== item.encounterCount ||
         prev.contexts.length !== item.contexts.length ||
+        !arePosListsEqual(prev.pos, item.pos) ||
         Boolean(prev.needs_completion) !== Boolean(item.needs_completion) ||
         prev.cloudId !== item.cloudId
       ) {
@@ -1335,10 +1406,12 @@ export async function pullLatestFromCloud(
   let excerptsTableMissing = false;
 
   try {
-    const { excerpts: remoteExRows, links: remoteLinkRows } = await fetchAllRemoteExcerpts(
-      client,
-      userId,
-    );
+    const {
+      excerpts: remoteExRows,
+      links: remoteLinkRows,
+      pinnedSupported,
+    } = await fetchAllRemoteExcerpts(client, userId);
+    const localExById = new Map((await db.excerpts.toArray()).map((e) => [e.id, e]));
     const pendingExList = await db.excerptSyncQueue.where('userId').equals(userId).toArray();
     const pendingExMap = new Map<string, ExcerptSyncQueueRecord>();
     for (const p of pendingExList) {
@@ -1374,8 +1447,12 @@ export async function pullLatestFromCloud(
     };
 
     for (const row of remoteExRows) {
-      const remoteEx = hydrateCloudRowToExcerptItem(row);
-      if (!remoteEx) continue;
+      const hydratedRemote = hydrateCloudRowToExcerptItem(row);
+      if (!hydratedRemote) continue;
+      // Preserve local pin state when remote DB has not yet added the `pinned` column
+      const remoteEx: ExcerptItem = pinnedSupported
+        ? hydratedRemote
+        : { ...hydratedRemote, pinned: Boolean(localExById.get(hydratedRemote.id)?.pinned) };
       const pending = pendingExMap.get(remoteEx.id);
 
       if (pending) {

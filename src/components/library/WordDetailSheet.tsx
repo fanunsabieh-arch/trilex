@@ -35,6 +35,7 @@ import {
   LANG_CONFIG,
   stripClozeMarkers,
 } from '../../utils/langUtils';
+import { formatPosTagLabel, getEffectivePosTags } from '../../utils/posUtils';
 import { ClozeSentence } from '../shared/ClozeSentence';
 import { LangBadge } from '../shared/LangBadge';
 import { PitchAccentChart } from '../shared/PitchAccentChart';
@@ -112,6 +113,7 @@ export function WordDetailSheet({
 
   const cfg = LANG_CONFIG[item.lang];
   const retrievability = getRetrievability(item);
+  const posTags = getEffectivePosTags(item);
 
   const handleBumpEncounter = async () => {
     await updateVocabItem(item.id, { encounterCount: item.encounterCount + 1 });
@@ -252,21 +254,16 @@ export function WordDetailSheet({
                         {m.reading}
                       </p>
                     ) : null}
-                    <div className="flex flex-wrap gap-1.5 text-xs">
-                      {m.pos && (
-                        <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)]">
-                          {m.pos}
-                        </span>
-                      )}
-                      {m.pairedVerb && (
+                    {m.pairedVerb && (
+                      <div className="flex flex-wrap gap-1.5 text-xs">
                         <span
                           lang="ja"
                           className="font-ja rounded-md border border-[var(--ja-border)] bg-[var(--ja-soft)] px-2 py-0.5 text-[var(--ja-accent)]"
                         >
                           对应：{m.pairedVerb}
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -301,14 +298,24 @@ export function WordDetailSheet({
                         原形：{m.baseForm}
                       </span>
                     )}
-                    {m.pos && (
-                      <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)]">
-                        {m.pos}
-                      </span>
-                    )}
                   </div>
                 );
               })()}
+
+              {/* Unified Two-Level POS Detail Badges (all 3 languages, supports multi-POS) */}
+              {posTags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="word-detail-pos-list">
+                  {posTags.map((tag, idx) => (
+                    <span
+                      key={`${tag.coarse}-${tag.detail ?? ''}-${idx}`}
+                      data-testid="word-detail-pos-tag"
+                      className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      {formatPosTagLabel(tag)}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col items-end gap-2">

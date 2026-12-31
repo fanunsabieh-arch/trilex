@@ -1,6 +1,13 @@
 import type { JaMeta } from '../../types/vocab';
 import { formatPitchBadge, splitJapaneseMorae } from '../../utils/langUtils';
 import {
+  mergePosLists,
+  parseJapanesePosString,
+  parseJishoPosTags,
+  parseJotobaPosTags,
+  posTagsToLegacyMetaString,
+} from '../../utils/posUtils';
+import {
   fetchDualPath,
   fetchResilient,
   formatShortFetchError,
@@ -99,6 +106,7 @@ interface ParsedYoudaoJa {
   fromCoreDict: boolean;
   pitch?: string;
   pos?: string;
+  posList: string[];
   audioUrl?: string;
   examples: LookupExample[];
 }
@@ -134,12 +142,16 @@ async function fetchYoudaoJa(query: string, base: string): Promise<ParsedYoudaoJ
   const jcWord = jc?.word?.[0];
   const zhMeanings: string[] = [];
   let pos: string | undefined;
+  const posList: string[] = [];
 
   const extractTrs = (
     trs?: Array<{ pos?: string; tr?: Array<{ l?: { i?: string[] } }> }>,
   ) => {
     for (const group of trs ?? []) {
-      if (!pos && group.pos) pos = group.pos;
+      if (group.pos) {
+        if (!pos) pos = group.pos;
+        if (!posList.includes(group.pos)) posList.push(group.pos);
+      }
       for (const tr of group.tr ?? []) {
         for (const line of tr.l?.i ?? []) {
           const clean = stripHtmlTags(String(line));
@@ -188,6 +200,7 @@ async function fetchYoudaoJa(query: string, base: string): Promise<ParsedYoudaoJ
     fromCoreDict,
     pitch: jcWord?.phonesup ? formatPitchBadge(jcWord.phonesup) : undefined,
     pos,
+    posList,
     audioUrl,
     examples,
   };
@@ -216,7 +229,8 @@ async function fetchJotobaJa(query: string, base: string): Promise<LookupResult[
     const term = kanji || kana || query.trim();
     const pitchAccent = jotobaPitchToKernel(w.pitch);
     const firstSense = w.senses?.[0];
-    const pos = mapJotobaPos(firstSense?.pos);
+    const posTags = parseJotobaPosTags(w.senses, term);
+    const pos = posTagsToLegacyMetaString(posTags) || mapJotobaPos(firstSense?.pos);
 
     const enGlosses = (w.senses ?? [])
       .slice(0, 3)
@@ -246,6 +260,7 @@ async function fetchJotobaJa(query: string, base: string): Promise<LookupResult[
       sources: ['Jotoba'],
       common: Boolean(w.common),
       badges: w.common ? ['常用词'] : undefined,
+      pos: posTags.length > 0 ? posTags : undefined,
       meta,
     };
   });
@@ -272,7 +287,10 @@ async function fetchJishoJa(query: string, base: string): Promise<LookupResult[]
     const kanji = jp?.word?.trim() || undefined;
     const kana = jp?.reading?.trim() || '';
     const term = kanji || kana || query.trim();
-    const posRaw = entry.senses?.[0]?.parts_of_speech?.slice(0, 2).join(' / ');
+    const posTags = parseJishoPosTags(entry.senses, term);
+    const posRaw =
+      posTagsToLegacyMetaString(posTags) ||
+      entry.senses?.[0]?.parts_of_speech?.slice(0, 2).join(' / ');
     const enGlosses = (entry.senses ?? [])
       .slice(0, 3)
       .map((s) => (s.english_definitions ?? []).slice(0, 3).join('; '))
@@ -299,6 +317,7 @@ async function fetchJishoJa(query: string, base: string): Promise<LookupResult[]
       sources: ['Jisho'],
       common: Boolean(entry.is_common),
       badges: badges.length > 0 ? badges : undefined,
+      pos: posTags.length > 0 ? posTags : undefined,
       meta,
     };
   });
@@ -377,11 +396,18 @@ export async function lookupJapanese(
       const audioUrls = [...item.audioUrls];
       let meaning = item.meaning;
       let examples = item.examples;
+      let mergedPos = item.pos ?? [];
 
       if (isMatchingYoudao && youdao) {
         meaning = youdao.zhMeanings.slice(0, 3).join('；');
         if (!jaMeta.pitchAccent && youdao.pitch) jaMeta.pitchAccent = youdao.pitch;
-        if (!jaMeta.pos && youdao.pos) jaMeta.pos = youdao.pos;
+        const youdaoPosTags = parseJapanesePosString(youdao.posList, item.term);
+        mergedPos = mergePosLists(mergedPos, youdaoPosTags);
+        if (mergedPos.length > 0) {
+          jaMeta.pos = posTagsToLegacyMetaString(mergedPos) || jaMeta.pos;
+        } else if (!jaMeta.pos && youdao.pos) {
+          jaMeta.pos = youdao.pos;
+        }
         if (youdao.audioUrl && !audioUrls.includes(youdao.audioUrl)) {
           audioUrls.push(youdao.audioUrl);
         }
@@ -399,6 +425,7 @@ export async function lookupJapanese(
         audioUrls,
         examples,
         sources,
+        pos: mergedPos.length > 0 ? mergedPos : undefined,
         meta: jaMeta,
       };
     });
@@ -408,11 +435,12 @@ export async function lookupJapanese(
   // If both Jotoba and Jisho failed/empty, still render Youdao JA-ZH cleanly!
   if (youdao) {
     const hasKanji = /[\u4E00-\u9FFF]/.test(youdao.term);
+    const youdaoPosTags = parseJapanesePosString(youdao.posList, youdao.term);
     const meta: JaMeta = {
       kanji: hasKanji ? youdao.term : undefined,
       reading: youdao.reading || (!hasKanji ? youdao.term : ''),
       pitchAccent: youdao.pitch,
-      pos: youdao.pos,
+      pos: posTagsToLegacyMetaString(youdaoPosTags) || youdao.pos,
     };
     return {
       results: [
@@ -424,6 +452,7 @@ export async function lookupJapanese(
           audioUrls: youdao.audioUrl ? [youdao.audioUrl] : [],
           examples: youdao.examples,
           sources: ['有道日汉'],
+          pos: youdaoPosTags.length > 0 ? youdaoPosTags : undefined,
           meta,
         },
       ],
@@ -760,7 +789,9 @@ export async function lookupZhToJapanese(
     const hasKanji = /[\u4E00-\u9FFF]/.test(finalTerm);
     const reading = jMeta?.reading || cand.reading || (!hasKanji ? finalTerm : '');
     const pitchAccent = jMeta?.pitchAccent || cand.pitch;
-    const pos = jMeta?.pos || cand.pos;
+    const candPosTags = cand.pos ? parseJapanesePosString([cand.pos], finalTerm) : [];
+    const mergedPos = mergePosLists(jItem?.pos, candPosTags);
+    const pos = posTagsToLegacyMetaString(mergedPos) || jMeta?.pos || cand.pos;
 
     const audioUrls: string[] = [...(jItem?.audioUrls ?? [])];
     if (cand.audioUrl && !audioUrls.includes(cand.audioUrl)) audioUrls.push(cand.audioUrl);
@@ -796,6 +827,7 @@ export async function lookupZhToJapanese(
       sources,
       common: jItem?.common,
       badges,
+      pos: mergedPos.length > 0 ? mergedPos : undefined,
       meta,
     };
   });

@@ -1,4 +1,5 @@
 import type { KoMeta } from '../../types/vocab';
+import { mergePosLists, parseKoreanPosTags, posTagsToLegacyMetaString } from '../../utils/posUtils';
 import {
   fetchDualPath,
   fetchResilient,
@@ -108,12 +109,16 @@ async function fetchKrDictKo(
 
     const hanjaMatch = origin?.match(/[\u4E00-\u9FFF]+/);
     const hanja = hanjaMatch ? hanjaMatch[0] : undefined;
+    const posTags = parseKoreanPosTags({
+      term: word,
+      rawPosStrings: [rawPos, pos].filter(Boolean) as string[],
+    });
 
     const meta: KoMeta = {
       baseForm: word,
       actualPronunciation,
       hanja,
-      pos,
+      pos: posTagsToLegacyMetaString(posTags) || pos,
     };
 
     return {
@@ -127,6 +132,7 @@ async function fetchKrDictKo(
       sources: ['国立国语院'],
       common: gradeBadge === '初级' || gradeBadge === '中级',
       badges: gradeBadge ? [gradeBadge] : undefined,
+      pos: posTags.length > 0 ? posTags : undefined,
       meta,
     };
   });
@@ -136,6 +142,7 @@ interface ParsedYoudaoKo {
   term: string;
   zhMeanings: string[];
   pos?: string;
+  posList: string[];
   audioUrl?: string;
   examples: LookupExample[];
 }
@@ -169,10 +176,14 @@ async function fetchYoudaoKo(query: string, base: string): Promise<ParsedYoudaoK
 
   const zhMeanings: string[] = [];
   let pos: string | undefined;
+  const posList: string[] = [];
   const examples: LookupExample[] = [];
 
   for (const group of kc?.word?.[0]?.trs ?? []) {
-    if (!pos && group.pos) pos = group.pos;
+    if (group.pos) {
+      if (!pos) pos = group.pos;
+      if (!posList.includes(group.pos)) posList.push(group.pos);
+    }
     for (const tr of group.tr ?? []) {
       for (const line of tr.l?.i ?? []) {
         const clean = stripHtmlTags(String(line)).replace(/[。.]$/, '');
@@ -214,6 +225,7 @@ async function fetchYoudaoKo(query: string, base: string): Promise<ParsedYoudaoK
     term: simple?.word?.[0]?.['return-phrase'] || query.trim(),
     zhMeanings,
     pos,
+    posList,
     audioUrl,
     examples,
   };
@@ -224,6 +236,7 @@ interface ParsedWiktionaryKo {
   hanja?: string;
   pronunciation?: string;
   pos?: string;
+  wikiEntries: Array<{ partOfSpeech?: string }>;
   enDefs: string[];
 }
 
@@ -279,6 +292,7 @@ async function fetchWiktionaryKo(query: string, base: string): Promise<ParsedWik
     hanja,
     pronunciation,
     pos: entry.partOfSpeech ? posMap[entry.partOfSpeech.toLowerCase()] ?? entry.partOfSpeech : undefined,
+    wikiEntries: (data.entries ?? []).map((e) => ({ partOfSpeech: e.partOfSpeech })),
     enDefs,
   };
 }
@@ -383,11 +397,16 @@ function buildFallbackKoResult(
   if (wiki) sources.push('Wiktionary');
 
   const term = youdao?.term || wiki?.term || query.trim();
+  const posTags = parseKoreanPosTags({
+    term,
+    rawPosStrings: youdao?.posList,
+    wikiEntries: wiki?.wikiEntries,
+  });
   const meta: KoMeta = {
     baseForm: term,
     actualPronunciation: wiki?.pronunciation,
     hanja: wiki?.hanja,
-    pos: wiki?.pos || youdao?.pos,
+    pos: posTagsToLegacyMetaString(posTags) || wiki?.pos || youdao?.pos,
   };
 
   return {
@@ -402,6 +421,7 @@ function buildFallbackKoResult(
     audioUrls: youdao?.audioUrl ? [youdao.audioUrl] : [],
     examples: youdao?.examples ?? [],
     sources,
+    pos: posTags.length > 0 ? posTags : undefined,
     meta,
   };
 }
@@ -681,11 +701,18 @@ export async function lookupZhToKorean(
       ...(krItem?.secondaryMeanings?.slice(0, 2) ?? wikiItem?.enDefs.slice(0, 2) ?? []),
     ];
 
+    const parsedPos = parseKoreanPosTags({
+      term: cand.term,
+      rawPosStrings: [krMeta?.pos, cand.pos, wikiItem?.pos].filter(Boolean) as string[],
+      wikiEntries: wikiItem?.wikiEntries,
+    });
+    const mergedPos = mergePosLists(krItem?.pos, parsedPos);
+
     const meta: KoMeta = {
       baseForm: krMeta?.baseForm || cand.term,
       actualPronunciation: krMeta?.actualPronunciation || wikiItem?.pronunciation,
       hanja: krMeta?.hanja || wikiItem?.hanja,
-      pos: krMeta?.pos || cand.pos || wikiItem?.pos,
+      pos: posTagsToLegacyMetaString(mergedPos) || krMeta?.pos || cand.pos || wikiItem?.pos,
     };
 
     const exPool = [...cand.examples, ...globalExamples];
@@ -701,6 +728,7 @@ export async function lookupZhToKorean(
       sources,
       common: krItem?.common,
       badges,
+      pos: mergedPos.length > 0 ? mergedPos : undefined,
       meta,
     };
   });

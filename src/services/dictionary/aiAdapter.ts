@@ -4,9 +4,15 @@ import type {
   JaMeta,
   KoMeta,
   Lang,
+  PosTag,
   VocabItem,
 } from '../../types/vocab';
 import { formatPitchBadge } from '../../utils/langUtils';
+import {
+  inferPosForVocabItem,
+  mergePosLists,
+  normalizePosList,
+} from '../../utils/posUtils';
 import { fetchWithTimeout } from './http';
 import type { LookupResult } from './types';
 
@@ -152,6 +158,7 @@ export async function lookupWithAi(
 {
   "term": "标准词典原形（若输入是变形词请还原为原形；若是短语/句型则提炼核心表达）",
   "meaning": "精准简明的中文核心释义",
+  "pos": [{"coarse": "名词|动词|形容词|副词|短语|其他", "detail": "按语种细分，如五段·自动/一段·他动/サ変/い形容词/な形容词/可数名词/不可数名词/及物动词/不及物动词/活用词（可省略）"}],
   "nuanceNote": "简短的语境/语感/变形还原说明（中文，1-2句）",
   "exampleSentence": "一条自然地道、包含 {{目标词}} 挖空标记的例句",
   "exampleTranslation": "例句中文翻译",
@@ -178,6 +185,11 @@ export async function lookupWithAi(
     : {}) as Record<string, unknown>;
 
   const meta = parseMetaFromAi(lang, rawMeta, term, nuanceNote);
+  const aiPos = normalizePosList(parsed.pos);
+  const pos =
+    aiPos.length > 0
+      ? aiPos
+      : inferPosForVocabItem({ lang, term, meaning, meta, tags: [] });
 
   return {
     id: `ai-${lang}-${term}-${Date.now()}`,
@@ -191,6 +203,7 @@ export async function lookupWithAi(
       : [],
     sources: [`AI · ${model}`],
     badges: ['AI 深度解析'],
+    pos,
     meta,
     isAi: true,
   };
@@ -217,6 +230,7 @@ export function needsAiEnrichment(item: VocabItem): boolean {
 export interface EnrichedPatch {
   meaning: string;
   meta: VocabItem['meta'];
+  pos?: PosTag[];
   newContext?: { sentence: string; translation?: string; source: string };
 }
 
@@ -273,9 +287,23 @@ export async function enrichVocabItemWithAi(
         }
       : undefined;
 
+  const mergedPos =
+    item.pos && item.pos.length > 0
+      ? mergePosLists(item.pos)
+      : aiResult.pos && aiResult.pos.length > 0
+        ? aiResult.pos
+        : inferPosForVocabItem({
+            lang: item.lang,
+            term: item.term,
+            meaning: mergedMeaning,
+            meta: mergedMeta,
+            tags: item.tags,
+          });
+
   return {
     meaning: mergedMeaning,
     meta: mergedMeta,
+    pos: mergedPos,
     newContext,
   };
 }
@@ -312,6 +340,7 @@ export async function breakdownTextWithAi(
     {
       "term": "词典标准原形（短语保持完整短语）",
       "meaning": "贴合本语境的简洁中文释义",
+      "pos": [{"coarse": "名词|动词|形容词|副词|短语|其他", "detail": "按语种细分，可省略"}],
       "nuanceNote": "简短用法说明或原句活用形态说明（可选）",
       "contextSentence": "包含该表达的原文原句，并用 {{目标词}} 标记挖空位置",
       "contextTranslation": "该例句的中文译文",
@@ -351,6 +380,11 @@ export async function breakdownTextWithAi(
         : {}) as Record<string, unknown>;
 
       const meta = parseMetaFromAi(lang, rawMeta, term, nuanceNote);
+      const aiPos = normalizePosList(obj.pos);
+      const pos =
+        aiPos.length > 0
+          ? aiPos
+          : inferPosForVocabItem({ lang, term, meaning, meta, tags: [] });
 
       return {
         id: `ai-extract-${lang}-${term}-${idx}-${Date.now()}`,
@@ -370,6 +404,7 @@ export async function breakdownTextWithAi(
           : [],
         sources: [`AI 拆解 · ${model}`],
         badges: ['句中提炼'],
+        pos,
         meta,
         isAi: true,
       };
@@ -415,6 +450,7 @@ export async function translateZhWithAi(
     {
       "term": "最常用地道的${targetName}标准词条原形（单词或高频短语）",
       "meaning": "简洁中文释义（保留用户输入的中文核心意思，并括号标注该词特有语感，如：尴尬的（偏场面不自然））",
+      "pos": [{"coarse": "名词|动词|形容词|副词|短语|其他", "detail": "按语种细分，可省略"}],
       "nuanceNote": "简短使用场合/语气说明（中文，1句）",
       "exampleSentence": "一条自然地道、包含 {{目标词}} 挖空标记的${targetName}例句",
       "exampleTranslation": "例句中文翻译",
@@ -461,6 +497,11 @@ export async function translateZhWithAi(
         : {}) as Record<string, unknown>;
 
       const meta = parseMetaFromAi(targetLang, rawMeta, term, nuanceNote);
+      const aiPos = normalizePosList(obj.pos);
+      const pos =
+        aiPos.length > 0
+          ? aiPos
+          : inferPosForVocabItem({ lang: targetLang, term, meaning, meta, tags: [] });
 
       return {
         id: `ai-zh2${targetLang}-${term}-${idx}-${Date.now()}`,
@@ -474,6 +515,7 @@ export async function translateZhWithAi(
           : [],
         sources: [`AI · ${model}`],
         badges: [dirBadge],
+        pos,
         meta,
         isAi: true,
       };

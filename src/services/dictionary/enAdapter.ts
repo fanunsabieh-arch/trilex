@@ -1,5 +1,10 @@
 import type { EnMeta } from '../../types/vocab';
 import {
+  parseEnglishPosTags,
+  type CollinsPosEntryInput,
+  type WiktionaryPosEntryInput,
+} from '../../utils/posUtils';
+import {
   fetchDualPath,
   fetchResilient,
   formatShortFetchError,
@@ -34,6 +39,7 @@ interface ParsedYoudaoEn {
   nuance?: string;
   examples: LookupExample[];
   badges: string[];
+  collinsPosEntries: CollinsPosEntryInput[];
 }
 
 async function fetchYoudaoEn(query: string, base: string): Promise<ParsedYoudaoEn | null> {
@@ -200,6 +206,27 @@ async function fetchYoudaoEn(query: string, base: string): Promise<ParsedYoudaoE
   const returnPhrase =
     ecWord?.['return-phrase']?.l?.i || simpleWord?.['return-phrase'] || query.trim();
 
+  // Extract Collins POS metadata (N-COUNT / N-UNCOUNT / N-VAR / V-T / V-I)
+  const collinsPosEntries: CollinsPosEntryInput[] = [];
+  const collins = data.collins as {
+    collins_entries?: Array<{
+      entries?: {
+        entry?: Array<{
+          tran_entry?: Array<{ pos_entry?: CollinsPosEntryInput }>;
+        }>;
+      };
+    }>;
+  } | undefined;
+  for (const ce of collins?.collins_entries ?? []) {
+    for (const ent of ce.entries?.entry ?? []) {
+      for (const te of ent.tran_entry ?? []) {
+        if (te.pos_entry && (te.pos_entry.pos || te.pos_entry.pos_tips)) {
+          collinsPosEntries.push(te.pos_entry);
+        }
+      }
+    }
+  }
+
   return {
     term: returnPhrase,
     zhMeanings,
@@ -211,6 +238,7 @@ async function fetchYoudaoEn(query: string, base: string): Promise<ParsedYoudaoE
     nuance,
     examples,
     badges: (ec?.exam_type ?? []).slice(0, 4),
+    collinsPosEntries,
   };
 }
 
@@ -221,6 +249,7 @@ interface ParsedWiktionaryEn {
   eeMeanings: string[];
   examples: LookupExample[];
   synonyms: string[];
+  wikiPosEntries: WiktionaryPosEntryInput[];
 }
 
 /**
@@ -245,6 +274,7 @@ async function fetchWiktionaryEn(query: string, base: string): Promise<ParsedWik
       pronunciations?: Array<{ type?: string; text?: string; tags?: string[] }>;
       senses?: Array<{
         definition?: string;
+        tags?: string[];
         examples?: string[];
         synonyms?: string[];
       }>;
@@ -257,8 +287,16 @@ async function fetchWiktionaryEn(query: string, base: string): Promise<ParsedWik
   const eeMeanings: string[] = [];
   const examples: LookupExample[] = [];
   const synonyms: string[] = [];
+  const wikiPosEntries: WiktionaryPosEntryInput[] = [];
 
-  for (const entry of data.entries.slice(0, 3)) {
+  for (let i = 0; i < data.entries.length; i += 1) {
+    const entry = data.entries[i];
+    wikiPosEntries.push({
+      partOfSpeech: entry.partOfSpeech,
+      senses: entry.senses?.map((s) => ({ tags: s.tags, definition: s.definition })),
+    });
+
+    if (i >= 3) continue;
     if (!phonetic) {
       const usPron = entry.pronunciations?.find((p) =>
         p.tags?.some((t) => /american|us/i.test(t)),
@@ -293,6 +331,7 @@ async function fetchWiktionaryEn(query: string, base: string): Promise<ParsedWik
     eeMeanings,
     examples,
     synonyms,
+    wikiPosEntries,
   };
 }
 
@@ -367,10 +406,19 @@ export async function lookupEnglish(
     nuance,
   };
 
+  const resolvedTerm = youdao?.term || wiki?.term || query.trim();
+  const posTags = parseEnglishPosTags({
+    term: resolvedTerm,
+    zhMeanings: youdao?.zhMeanings,
+    eeMeanings: [...(youdao?.eeMeanings ?? []), ...(wiki?.eeMeanings ?? [])],
+    collinsPosEntries: youdao?.collinsPosEntries,
+    wikiEntries: wiki?.wikiPosEntries,
+  });
+
   const result: LookupResult = {
-    id: `en-${(youdao?.term || wiki?.term || query).toLowerCase()}`,
+    id: `en-${resolvedTerm.toLowerCase()}`,
     lang: 'en',
-    term: youdao?.term || wiki?.term || query.trim(),
+    term: resolvedTerm,
     meaning: primaryMeaning,
     secondaryMeanings,
     audioUrls,
@@ -378,6 +426,7 @@ export async function lookupEnglish(
     sources,
     common: (youdao?.badges.length ?? 0) > 0,
     badges: youdao?.badges,
+    pos: posTags.length > 0 ? posTags : undefined,
     meta,
   };
 
@@ -599,10 +648,19 @@ export async function lookupZhToEnglish(
       nuance: enriched?.nuance,
     };
 
+    const resolvedTerm = enriched?.term || cand.term;
+    const posTags = parseEnglishPosTags({
+      term: resolvedTerm,
+      zhMeanings: enriched?.zhMeanings?.length ? enriched.zhMeanings : [meaning],
+      eeMeanings: enriched?.eeMeanings,
+      collinsPosEntries: enriched?.collinsPosEntries,
+      extraPos: cand.pos ? [cand.pos] : undefined,
+    });
+
     results.push({
       id: `zh2en-${cand.term.toLowerCase()}-${i}`,
       lang: 'en',
-      term: enriched?.term || cand.term,
+      term: resolvedTerm,
       meaning,
       secondaryMeanings: enriched?.eeMeanings.slice(0, 2),
       audioUrls,
@@ -610,6 +668,7 @@ export async function lookupZhToEnglish(
       sources: ['有道汉英'],
       common: (enriched?.badges.length ?? 0) > 0,
       badges,
+      pos: posTags.length > 0 ? posTags : undefined,
       meta,
     });
   }

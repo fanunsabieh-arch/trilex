@@ -1,14 +1,21 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createId, db, updateVocabItem } from '../db/database';
+import { createId, db, getMetaValue, setMetaValue, updateVocabItem } from '../db/database';
 import type {
   AppSettings,
   ContextEntry,
   EnMeta,
   JaMeta,
   KoMeta,
+  PosTag,
   VocabItem,
 } from '../types/vocab';
 import { normalizeTerm } from '../utils/langUtils';
+import {
+  inferPosForVocabItem,
+  isOnlyFallbackOtherPos,
+  mergePosLists,
+  normalizePosList,
+} from '../utils/posUtils';
 import {
   enrichVocabItemWithAi,
   lookupOnlineDictionary,
@@ -193,6 +200,7 @@ async function enrichSinglePendingWord(
   try {
     let workingMeaning = item.meaning.trim();
     let workingMeta: VocabItem['meta'] = item.meta;
+    let workingPos: PosTag[] = normalizePosList(item.pos);
     let addedContext: ContextEntry | null = null;
     let gotAnyEnrichment = false;
 
@@ -212,6 +220,11 @@ async function enrichSinglePendingWord(
         const metaMerge = mergeMetaNonDestructive(item.lang, workingMeta, best.meta);
         workingMeta = metaMerge.merged;
         if (metaMerge.enrichedField) gotAnyEnrichment = true;
+
+        if (best.pos && best.pos.length > 0 && isOnlyFallbackOtherPos(workingPos)) {
+          workingPos = mergePosLists(best.pos);
+          gotAnyEnrichment = true;
+        }
 
         if (item.contexts.length === 0 && best.examples.length > 0) {
           const ex = best.examples[0];
@@ -236,6 +249,7 @@ async function enrichSinglePendingWord(
       ...item,
       meaning: workingMeaning,
       meta: workingMeta,
+      pos: workingPos.length > 0 ? workingPos : item.pos,
       contexts: addedContext ? [addedContext, ...item.contexts] : item.contexts,
     };
 
@@ -249,6 +263,11 @@ async function enrichSinglePendingWord(
         const metaMerge = mergeMetaNonDestructive(item.lang, workingMeta, aiPatch.meta);
         workingMeta = metaMerge.merged;
         if (metaMerge.enrichedField) gotAnyEnrichment = true;
+
+        if (aiPatch.pos && aiPatch.pos.length > 0 && isOnlyFallbackOtherPos(workingPos)) {
+          workingPos = mergePosLists(aiPatch.pos);
+          gotAnyEnrichment = true;
+        }
 
         if (!addedContext && item.contexts.length === 0 && aiPatch.newContext) {
           addedContext = {
@@ -279,10 +298,25 @@ async function enrichSinglePendingWord(
       latest.contexts.length === 0 && addedContext
         ? [addedContext]
         : latest.contexts;
+    const finalMeaning = latest.meaning.trim() || workingMeaning;
+    const latestPos = normalizePosList(latest.pos);
+    const finalPos =
+      latestPos.length > 0 && !isOnlyFallbackOtherPos(latestPos)
+        ? latestPos
+        : workingPos.length > 0
+          ? workingPos
+          : inferPosForVocabItem({
+              lang: latest.lang,
+              term: latest.term,
+              meaning: finalMeaning,
+              meta: finalMetaMerge.merged,
+              tags: latest.tags,
+            });
 
     await updateVocabItem(latest.id, {
-      meaning: latest.meaning.trim() || workingMeaning,
+      meaning: finalMeaning,
       meta: finalMetaMerge.merged,
+      pos: finalPos,
       contexts: finalContexts,
       needs_completion: undefined,
     });
@@ -331,4 +365,77 @@ export async function completePendingMuseWords(
   const remainingAll = await db.vocab.toArray();
   const pendingRemaining = remainingAll.filter((i) => i.needs_completion === true).length;
   return { completed, pendingRemaining };
+}
+
+const POS_DICT_CHECKED_META_KEY = 'pos_dict_backfill_checked_v1';
+const posDictBackfillInFlight = new Set<string>();
+
+/**
+ * Mark a vocab item as having user-confirmed POS so background dictionary backfill never overwrites it.
+ */
+export async function markPosManuallySet(vocabId: string): Promise<void> {
+  const checkedList = (await getMetaValue<string[]>(POS_DICT_CHECKED_META_KEY)) ?? [];
+  if (!checkedList.includes(vocabId)) {
+    checkedList.push(vocabId);
+    await setMetaValue(POS_DICT_CHECKED_META_KEY, checkedList);
+  }
+}
+
+/**
+ * Gently enrich ONLY the `pos` field (never touching FSRS, contexts, status, or meaning)
+ * for existing vocabulary entries whose local deterministic backfill fell back to bare "其他".
+ * Each word is looked up against free online dictionaries at most once.
+ */
+export async function backfillFallbackPosWithDictionary(
+  settings: AppSettings,
+): Promise<{ enriched: number }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { enriched: 0 };
+  }
+
+  const checkedList = (await getMetaValue<string[]>(POS_DICT_CHECKED_META_KEY)) ?? [];
+  const checkedSet = new Set(checkedList);
+
+  const all = await db.vocab.toArray();
+  const candidates = all.filter(
+    (item) =>
+      !item.needs_completion &&
+      isOnlyFallbackOtherPos(item.pos) &&
+      !checkedSet.has(item.id) &&
+      !posDictBackfillInFlight.has(item.id),
+  );
+
+  if (candidates.length === 0) return { enriched: 0 };
+
+  const batch = candidates.slice(0, 12);
+  let enriched = 0;
+
+  for (const item of batch) {
+    posDictBackfillInFlight.add(item.id);
+    try {
+      const dictRes = await lookupOnlineDictionary(item.term, item.lang, {
+        krdictApiKey: settings.krdictApiKey,
+        dictProxyBaseUrl: settings.dictProxyBaseUrl,
+        direction: 'foreign-to-zh',
+      });
+      const best = pickBestLookupMatch(item, dictRes.results);
+      checkedSet.add(item.id);
+
+      if (best?.pos && best.pos.length > 0 && !isOnlyFallbackOtherPos(best.pos)) {
+        // Re-read latest item right before patching ONLY `pos` so FSRS & user edits are never touched
+        const latest = await db.vocab.get(item.id);
+        if (latest && isOnlyFallbackOtherPos(latest.pos)) {
+          await updateVocabItem(latest.id, { pos: mergePosLists(best.pos) });
+          enriched += 1;
+        }
+      }
+    } catch {
+      // Transient network error: don't mark checked so a future online open can retry cleanly
+    } finally {
+      posDictBackfillInFlight.delete(item.id);
+    }
+  }
+
+  await setMetaValue(POS_DICT_CHECKED_META_KEY, Array.from(checkedSet));
+  return { enriched };
 }

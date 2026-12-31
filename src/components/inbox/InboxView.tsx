@@ -101,6 +101,7 @@ export function InboxView({
     await updateVocabItem(item.id, {
       meaning: patch.meaning,
       meta: patch.meta,
+      ...(patch.pos && patch.pos.length > 0 ? { pos: patch.pos } : {}),
       contexts: nextContexts,
     });
   };

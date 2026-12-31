@@ -1,6 +1,14 @@
 export type Lang = 'ja' | 'en' | 'ko';
 export type WordStatus = 'inbox' | 'active' | 'archived';
 
+export const POS_COARSE_LIST = ['名词', '动词', '形容词', '副词', '短语', '其他'] as const;
+export type PosCoarse = (typeof POS_COARSE_LIST)[number];
+
+export interface PosTag {
+  coarse: PosCoarse;
+  detail?: string;
+}
+
 export interface ContextEntry {
   id: string;
   sentence: string;      // 原句，支持手动用 {{词}} 标记挖空位置，未标记时自动匹配原词/词干
@@ -41,6 +49,8 @@ export interface VocabItem {
   contexts: ContextEntry[];     // 语境例句列表
   linkedIds: string[];          // 跨语种双向关联的词条 ID（同源汉字词/外来语）
   tags: string[];
+  /** Two-level structured part-of-speech tags across JA/EN/KO (supports multiple POS per word) */
+  pos?: PosTag[];
   meta: JaMeta | EnMeta | KoMeta;
   fsrs: {
     due: number;
@@ -77,6 +87,7 @@ export interface ExcerptItem {
   note?: string;
   tags: string[];
   grammarNotes: GrammarNote[];
+  pinned?: boolean;
   createdAt: number;
   updatedAt: number;
 }

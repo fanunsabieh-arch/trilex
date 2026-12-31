@@ -16,13 +16,17 @@ import {
   updateVocabItem,
   type CaptureWordInput,
 } from '../../db/database';
+import { markPosManuallySet } from '../../services/museApi';
 import {
   createEmptyMeta,
+  POS_COARSE_LIST,
   type ContextEntry,
   type EnMeta,
   type JaMeta,
   type KoMeta,
   type Lang,
+  type PosCoarse,
+  type PosTag,
   type VocabItem,
   type WordStatus,
 } from '../../types/vocab';
@@ -30,13 +34,19 @@ import {
   detectLanguage,
   EN_REGISTER_LABELS,
   findSmartCognateCandidates,
-  JA_POS_PRESETS,
-  KO_POS_PRESETS,
   LANG_CONFIG,
   LANG_ORDER,
   normalizeTerm,
   PITCH_PRESETS,
 } from '../../utils/langUtils';
+import {
+  formatPosTagLabel,
+  getEffectivePosTags,
+  mergePosLists,
+  normalizePosList,
+  POS_DETAIL_PRESETS,
+  posTagsToLegacyMetaString,
+} from '../../utils/posUtils';
 import { LangBadge } from '../shared/LangBadge';
 import { PitchAccentChart } from '../shared/PitchAccentChart';
 
@@ -77,8 +87,18 @@ export function QuickCaptureSheet({
     () => editItem?.status ?? prefill?.status ?? defaultStatus,
   );
   const [showDetails, setShowDetails] = useState<boolean>(
-    isEdit || Boolean(prefill?.meta || prefill?.context?.sentence),
+    isEdit || Boolean(prefill?.meta || prefill?.context?.sentence || prefill?.pos?.length),
   );
+
+  // Two-level multi-POS state
+  const [posTags, setPosTags] = useState<PosTag[]>(() => {
+    if (editItem) return getEffectivePosTags(editItem);
+    if (prefill?.pos && prefill.pos.length > 0) return normalizePosList(prefill.pos);
+    return [];
+  });
+  const [posTouched, setPosTouched] = useState(false);
+  const [draftCoarse, setDraftCoarse] = useState<PosCoarse>('名词');
+  const [draftDetail, setDraftDetail] = useState('');
 
   // Language-specific metas
   const [jaMeta, setJaMeta] = useState<JaMeta>(() => {
@@ -298,6 +318,19 @@ export function QuickCaptureSheet({
     setTagInput('');
   };
 
+  const handleAddPosTag = () => {
+    const cleanDetail = draftDetail.trim();
+    const nextTag: PosTag = cleanDetail ? { coarse: draftCoarse, detail: cleanDetail } : { coarse: draftCoarse };
+    setPosTags((prev) => mergePosLists(prev, [nextTag]));
+    setPosTouched(true);
+    setDraftDetail('');
+  };
+
+  const handleRemovePosTag = (idx: number) => {
+    setPosTags((prev) => prev.filter((_, i) => i !== idx));
+    setPosTouched(true);
+  };
+
   const toggleLinkedId = (id: string) => {
     setLinkedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
@@ -316,6 +349,26 @@ export function QuickCaptureSheet({
 
     setSaving(true);
     try {
+      const normalizedPos = normalizePosList(posTags);
+      const syncedMeta: VocabItem['meta'] =
+        lang === 'ja'
+          ? {
+              ...(currentMeta as JaMeta),
+              pos:
+                posTagsToLegacyMetaString(normalizedPos) ||
+                (currentMeta as JaMeta).pos ||
+                undefined,
+            }
+          : lang === 'ko'
+            ? {
+                ...(currentMeta as KoMeta),
+                pos:
+                  posTagsToLegacyMetaString(normalizedPos) ||
+                  (currentMeta as KoMeta).pos ||
+                  undefined,
+              }
+            : currentMeta;
+
       if (isEdit && editItem) {
         const nextContexts = [...contexts];
         if (sentence.trim()) {
@@ -327,17 +380,23 @@ export function QuickCaptureSheet({
             addedAt: Date.now(),
           });
         }
+        const finalPosForEdit =
+          normalizedPos.length > 0 ? normalizedPos : posTouched ? [{ coarse: '其他' as const }] : undefined;
         const updated = await updateVocabItem(editItem.id, {
           lang,
           term: cleanTerm,
           meaning: meaning.trim(),
           status,
-          meta: currentMeta,
+          meta: syncedMeta,
+          ...(finalPosForEdit ? { pos: finalPosForEdit } : {}),
           contexts: nextContexts,
           tags,
           linkedIds,
         });
         if (updated) {
+          if (posTouched) {
+            await markPosManuallySet(updated.id);
+          }
           onSaved(updated, { isEdit: true });
         }
         onClose();
@@ -347,13 +406,17 @@ export function QuickCaptureSheet({
           term: cleanTerm,
           meaning: meaning.trim(),
           status,
-          meta: currentMeta,
+          meta: syncedMeta,
+          pos: normalizedPos.length > 0 ? normalizedPos : undefined,
           context: sentence.trim()
             ? { sentence: sentence.trim(), translation, source }
             : undefined,
           tags,
           linkedIds,
         });
+        if (posTouched) {
+          await markPosManuallySet(res.item.id);
+        }
         onSaved(res.item, { wasDuplicate: res.wasDuplicate });
 
         if (keepOpenForNext) {
@@ -363,6 +426,9 @@ export function QuickCaptureSheet({
           setSentence('');
           setTranslation('');
           setSource('');
+          setPosTags([]);
+          setPosTouched(false);
+          setDraftDetail('');
           setJaMeta(createEmptyMeta('ja') as JaMeta);
           setEnMeta(createEmptyMeta('en') as EnMeta);
           setKoMeta(createEmptyMeta('ko') as KoMeta);
@@ -574,6 +640,139 @@ export function QuickCaptureSheet({
 
           {showDetails && (
             <div className="animate-fade-in space-y-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-3.5">
+              {/* ============ UNIFIED TWO-LEVEL POS EDITOR (ALL 3 LANGUAGES, MULTI-POS) ============ */}
+              <div
+                data-testid="pos-editor-section"
+                className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                    词性分类（支持一词多性）
+                  </label>
+                  <span className="text-[10px] text-[var(--text-muted)]">
+                    粗分 + {cfg.zhName}细分
+                  </span>
+                </div>
+
+                {/* Current POS chips */}
+                {posTags.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5" data-testid="pos-editor-selected-list">
+                    {posTags.map((tag, idx) => (
+                      <span
+                        key={`${tag.coarse}-${tag.detail ?? ''}-${idx}`}
+                        data-testid="pos-editor-tag"
+                        style={{
+                          borderColor: cfg.borderVar,
+                          backgroundColor: cfg.softVar,
+                          color: cfg.accentVar,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium"
+                      >
+                        {formatPosTagLabel(tag)}
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePosTag(idx)}
+                          aria-label={`移除词性 ${formatPosTagLabel(tag)}`}
+                          data-testid={`pos-remove-btn-${idx}`}
+                          className="rounded-full p-0.5 hover:bg-black/15"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    留空保存时将自动根据词条与释义推断词性
+                  </p>
+                )}
+
+                {/* Step 1: Pick coarse category */}
+                <div className="flex flex-wrap gap-1">
+                  {POS_COARSE_LIST.map((coarse) => {
+                    const selected = draftCoarse === coarse;
+                    return (
+                      <button
+                        key={coarse}
+                        type="button"
+                        data-testid={`pos-coarse-${coarse}`}
+                        onClick={() => {
+                          setDraftCoarse(coarse);
+                          setDraftDetail('');
+                        }}
+                        className={`h-7 rounded-lg border px-2.5 text-[11px] font-medium transition ${
+                          selected
+                            ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {coarse}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Step 2: Language-specific detail presets for chosen coarse */}
+                {POS_DETAIL_PRESETS[lang][draftCoarse].length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {POS_DETAIL_PRESETS[lang][draftCoarse].map((preset) => {
+                      const active = draftDetail === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          data-testid={`pos-detail-${preset}`}
+                          onClick={() => setDraftDetail(active ? '' : preset)}
+                          style={
+                            active
+                              ? {
+                                  borderColor: cfg.borderVar,
+                                  backgroundColor: cfg.softVar,
+                                  color: cfg.accentVar,
+                                }
+                              : undefined
+                          }
+                          className={`rounded-lg border px-2 py-1 text-[11px] transition ${
+                            active
+                              ? 'font-semibold'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Step 3: Optional custom detail + Add POS button */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={draftDetail}
+                    onChange={(e) => setDraftDetail(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddPosTag();
+                      }
+                    }}
+                    placeholder="细分标签（可选，点上方快捷项或自定义）"
+                    data-testid="pos-detail-input"
+                    className="font-zh min-w-[140px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddPosTag}
+                    data-testid="pos-add-btn"
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] active:scale-95"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    添加「{draftDetail.trim() ? `${draftCoarse} / ${draftDetail.trim()}` : draftCoarse}」
+                  </button>
+                </div>
+              </div>
+
               {/* ============ JAPANESE SPECIFIC FIELDS ============ */}
               {lang === 'ja' && (
                 <div className="space-y-3">
@@ -657,34 +856,6 @@ export function QuickCaptureSheet({
                         />
                       </div>
                     )}
-                  </div>
-
-                  {/* POS & Paired Verb */}
-                  <div className="space-y-1.5">
-                    <label className="text-[11px] font-medium text-[var(--text-secondary)]">
-                      词性 / 动词分类
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {JA_POS_PRESETS.map((pos) => {
-                        const selected = jaMeta.pos === pos;
-                        return (
-                          <button
-                            key={pos}
-                            type="button"
-                            onClick={() =>
-                              setJaMeta((p) => ({ ...p, pos: selected ? '' : pos }))
-                            }
-                            className={`rounded-lg border px-2 py-1 text-[11px] transition ${
-                              selected
-                                ? 'border-[var(--ja-border)] bg-[var(--ja-soft)] text-[var(--ja-accent)] font-medium'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {pos}
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
 
                   <div className="space-y-1">
@@ -858,31 +1029,6 @@ export function QuickCaptureSheet({
                       placeholder="例：약속하다"
                       className="font-ko w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] focus:outline-none"
                     />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="text-[11px] font-medium text-[var(--text-secondary)]">
-                      词性 / 词源
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {KO_POS_PRESETS.map((pos) => {
-                        const selected = koMeta.pos === pos;
-                        return (
-                          <button
-                            key={pos}
-                            type="button"
-                            onClick={() => setKoMeta((p) => ({ ...p, pos: selected ? '' : pos }))}
-                            className={`rounded-lg border px-2 py-1 text-[11px] transition ${
-                              selected
-                                ? 'border-[var(--ko-border)] bg-[var(--ko-soft)] font-medium text-[var(--ko-accent)]'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {pos}
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
                 </div>
               )}

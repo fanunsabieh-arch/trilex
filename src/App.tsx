@@ -30,6 +30,7 @@ import type { CloudSyncState } from './components/stats/CloudSyncCard';
 import { StatsSettingsView } from './components/stats/StatsSettingsView';
 import { getSupabaseClient } from './config/supabaseConfig';
 import {
+  backfillExistingVocabPos,
   db,
   deleteExcerptWithSnapshot,
   deleteVocabItemWithSnapshot,
@@ -41,10 +42,12 @@ import {
   saveSettings,
   subscribeExcerptMutations,
   subscribeVocabMutations,
+  toggleExcerptPin,
   type CaptureWordInput,
 } from './db/database';
 import { isCardDue } from './services/fsrsService';
 import {
+  backfillFallbackPosWithDictionary,
   completePendingMuseWords,
   createApiToken,
   listApiTokens,
@@ -223,17 +226,29 @@ export default function App() {
     [bumpNowTick, notify],
   );
 
-  // Initialize DB, seed starter data on first launch, load settings, warm TTS voices
+  const handleToggleExcerptPin = useCallback(
+    async (excerpt: ExcerptItem) => {
+      const updated = await toggleExcerptPin(excerpt.id);
+      if (!updated) return;
+      bumpNowTick();
+      notify(updated.pinned ? '已置顶摘录' : '已取消置顶', 'success');
+    },
+    [bumpNowTick, notify],
+  );
+
+  // Initialize DB, seed starter data on first launch, backfill missing POS, load settings, warm TTS voices
   useEffect(() => {
     let active = true;
     const cleanupVoices = initSpeechVoices();
 
     (async () => {
       await ensureInitialized();
+      await backfillExistingVocabPos();
       const loaded = await loadSettings();
       if (!active) return;
       setSettings(loaded);
       setReady(true);
+      void backfillFallbackPosWithDictionary(loaded);
     })();
 
     return () => {
@@ -308,12 +323,21 @@ export default function App() {
   }, [settings]);
 
   const triggerMuseAutoCompletion = useCallback(() => {
-    void completePendingMuseWords(settingsRef.current).then((res) => {
+    void (async () => {
+      const backfillRes = await backfillExistingVocabPos();
+      if (backfillRes.updated > 0) {
+        bumpNowTick();
+      }
+      const res = await completePendingMuseWords(settingsRef.current);
       if (res.completed > 0) {
         bumpNowTick();
         notify(`已自动补全 ${res.completed} 个外部新词的词典字段`, 'info');
       }
-    });
+      const dictPosRes = await backfillFallbackPosWithDictionary(settingsRef.current);
+      if (dictPosRes.enriched > 0) {
+        bumpNowTick();
+      }
+    })();
   }, [bumpNowTick, notify]);
 
   const bootstrapUserSync = useCallback(
@@ -685,7 +709,11 @@ export default function App() {
         list.push(ex);
       }
     }
-    return list.sort((a, b) => b.updatedAt - a.updatedAt);
+    return list.sort((a, b) => {
+      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+      if (pinDiff !== 0) return pinDiff;
+      return b.createdAt - a.createdAt || b.updatedAt - a.updatedAt;
+    });
   }, [currentDetailItem, allExcerptWords, allExcerpts]);
 
   // Linked words for currently viewed ExcerptDetailSheet
@@ -1297,6 +1325,7 @@ export default function App() {
                   cloudSyncing={cloudSyncState.status === 'syncing'}
                   onOpenExcerpt={openExcerptDetail}
                   onCreateExcerpt={openCreateExcerpt}
+                  onTogglePin={handleToggleExcerptPin}
                 />
               )}
 
@@ -1465,6 +1494,7 @@ export default function App() {
         onGoBack={goBackDetail}
         onClose={() => setDetailStack([])}
         onEdit={openEditExcerpt}
+        onTogglePin={handleToggleExcerptPin}
         onDelete={handleDeleteExcerptWithUndo}
         onOpenWord={navigateDetail}
         onDataChanged={bumpNowTick}

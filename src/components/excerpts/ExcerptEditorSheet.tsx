@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Loader2,
   NotebookPen,
+  Pin,
   Plus,
   Search,
   Sparkles,
@@ -66,6 +67,7 @@ export function ExcerptEditorSheet({
   const [translation, setTranslation] = useState(editExcerpt?.translation ?? '');
   const [source, setSource] = useState(editExcerpt?.source ?? '');
   const [note, setNote] = useState(editExcerpt?.note ?? '');
+  const [pinned, setPinned] = useState<boolean>(Boolean(editExcerpt?.pinned));
 
   const [tags, setTags] = useState<string[]>(editExcerpt?.tags ?? []);
   const [tagInput, setTagInput] = useState('');
@@ -210,6 +212,7 @@ export function ExcerptEditorSheet({
         term: candidate.term,
         meaning: candidate.meaning || candidate.secondaryMeanings?.[0] || newWordMeaning.trim(),
         meta: candidate.meta,
+        pos: candidate.pos,
         context: ex
           ? {
               sentence: ex.sentence,
@@ -325,6 +328,7 @@ export function ExcerptEditorSheet({
           note,
           tags,
           grammarNotes: finalGrammarNotes,
+          pinned,
           wordIds: selectedWordIds,
         });
         if (updated) {
@@ -340,6 +344,7 @@ export function ExcerptEditorSheet({
           note,
           tags,
           grammarNotes: finalGrammarNotes,
+          pinned,
           wordIds: selectedWordIds,
         });
         onSaved(created, false);
@@ -505,6 +510,35 @@ export function ExcerptEditorSheet({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Pin Excerpt Toggle */}
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-xs">
+              <Pin
+                className={`h-3.5 w-3.5 ${
+                  pinned ? 'fill-current text-amber-500 dark:text-amber-400' : 'text-[var(--text-muted)]'
+                }`}
+              />
+              <span className="font-medium text-[var(--text-primary)]">置顶此摘录</span>
+              <span className="text-[11px] text-[var(--text-muted)]">置顶项始终排在列表最前</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={pinned}
+              data-testid="excerpt-editor-pin-toggle"
+              onClick={() => setPinned((v) => !v)}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                pinned ? 'bg-amber-500' : 'bg-[var(--bg-elevated)] border border-[var(--border-strong)]'
+              }`}
+            >
+              <span
+                className={`block h-4.5 w-4.5 rounded-full bg-white shadow-xs transition-transform ${
+                  pinned ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
           </div>
 
           {/* Note */}

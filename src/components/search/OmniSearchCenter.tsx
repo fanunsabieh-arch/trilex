@@ -56,6 +56,7 @@ import {
   looksClearlyChinese,
   normalizeTerm,
 } from '../../utils/langUtils';
+import { formatPosTagLabel } from '../../utils/posUtils';
 import { LangBadge } from '../shared/LangBadge';
 import { PitchAccentChart } from '../shared/PitchAccentChart';
 import { SpeakButton } from '../shared/SpeakButton';
@@ -488,6 +489,7 @@ export function OmniSearchCenter({
           meaning: item.meaning || item.secondaryMeanings?.[0] || '',
           status: 'inbox',
           meta: item.meta,
+          pos: item.pos,
           context: ex
             ? { sentence: ex.sentence, translation: ex.translation, source: ex.source }
             : undefined,
@@ -555,6 +557,7 @@ export function OmniSearchCenter({
       meaning: result.meaning || result.secondaryMeanings?.[0] || '',
       status: targetStatus,
       meta: result.meta,
+      pos: result.pos,
       context: contextToSave,
       tags,
     });
@@ -581,6 +584,7 @@ export function OmniSearchCenter({
       meaning: result.meaning || result.secondaryMeanings?.[0] || '',
       status: settings.defaultCaptureStatus,
       meta: result.meta,
+      pos: result.pos,
       context: customSentence
         ? { sentence: customSentence }
         : ex
@@ -1211,11 +1215,20 @@ export function OmniSearchCenter({
                                       </div>
                                     ) : null}
                                     <div className="flex flex-wrap gap-1.5 text-[11px]">
-                                      {m.pos && (
+                                      {res.pos && res.pos.length > 0 ? (
+                                        res.pos.map((tag, pi) => (
+                                          <span
+                                            key={`${tag.coarse}-${tag.detail ?? ''}-${pi}`}
+                                            className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)]"
+                                          >
+                                            {formatPosTagLabel(tag)}
+                                          </span>
+                                        ))
+                                      ) : m.pos ? (
                                         <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)]">
                                           {m.pos}
                                         </span>
-                                      )}
+                                      ) : null}
                                       {m.pairedVerb && (
                                         <span
                                           lang="ja"
@@ -1233,6 +1246,14 @@ export function OmniSearchCenter({
                                 const m = res.meta as EnMeta;
                                 return (
                                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                    {res.pos?.map((tag, pi) => (
+                                      <span
+                                        key={`${tag.coarse}-${tag.detail ?? ''}-${pi}`}
+                                        className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)]"
+                                      >
+                                        {formatPosTagLabel(tag)}
+                                      </span>
+                                    ))}
                                     {m.register && m.register !== 'neutral' && (
                                       <span className="rounded-md border border-[var(--en-border)] bg-[var(--en-soft)] px-2 py-0.5 font-medium text-[var(--en-accent)]">
                                         {EN_REGISTER_LABELS[m.register]}
@@ -1274,11 +1295,20 @@ export function OmniSearchCenter({
                                         漢字 {m.hanja}
                                       </span>
                                     )}
-                                    {m.pos && (
+                                    {res.pos && res.pos.length > 0 ? (
+                                      res.pos.map((tag, pi) => (
+                                        <span
+                                          key={`${tag.coarse}-${tag.detail ?? ''}-${pi}`}
+                                          className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                                        >
+                                          {formatPosTagLabel(tag)}
+                                        </span>
+                                      ))
+                                    ) : m.pos ? (
                                       <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]">
                                         {m.pos}
                                       </span>
-                                    )}
+                                    ) : null}
                                   </div>
                                 );
                               })()}

@@ -1,4 +1,4 @@
-import type { EnMeta, JaMeta, KoMeta, Lang } from '../../types/vocab';
+import type { EnMeta, JaMeta, KoMeta, Lang, PosTag } from '../../types/vocab';
 
 export interface LookupExample {
   sentence: string;
@@ -17,6 +17,7 @@ export interface LookupResult {
   sources: string[];
   common?: boolean;
   badges?: string[];
+  pos?: PosTag[];
   meta: JaMeta | EnMeta | KoMeta;
   isAi?: boolean;
 }

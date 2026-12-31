@@ -11,8 +11,23 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatDueRelative, isCardDue } from '../../services/fsrsService';
-import type { EnMeta, JaMeta, KoMeta, Lang, VocabItem, WordStatus } from '../../types/vocab';
+import {
+  POS_COARSE_LIST,
+  type EnMeta,
+  type JaMeta,
+  type KoMeta,
+  type Lang,
+  type PosCoarse,
+  type VocabItem,
+  type WordStatus,
+} from '../../types/vocab';
 import { formatPitchBadge, LANG_CONFIG, LANG_ORDER } from '../../utils/langUtils';
+import {
+  formatPosTagCompact,
+  formatPosTagLabel,
+  getEffectivePosTags,
+  matchesCoarsePos,
+} from '../../utils/posUtils';
 import { LangBadge } from '../shared/LangBadge';
 import { SpeakButton } from '../shared/SpeakButton';
 
@@ -48,6 +63,7 @@ export function LibraryView({
 }: LibraryViewProps) {
   const [query, setQuery] = useState('');
   const [langFilter, setLangFilter] = useState<'all' | Lang>('all');
+  const [posFilter, setPosFilter] = useState<'all' | PosCoarse>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | WordStatus>('all');
   const [linkedOnly, setLinkedOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('updated');
@@ -115,6 +131,7 @@ export function LibraryView({
     const q = query.trim().toLowerCase();
     const list = allItems.filter((item) => {
       if (langFilter !== 'all' && item.lang !== langFilter) return false;
+      if (posFilter !== 'all' && !matchesCoarsePos(item, posFilter)) return false;
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
       if (linkedOnly && item.linkedIds.length === 0) return false;
 
@@ -122,6 +139,9 @@ export function LibraryView({
       if (item.term.toLowerCase().includes(q)) return true;
       if (item.meaning.toLowerCase().includes(q)) return true;
       if (item.tags.some((t) => t.toLowerCase().includes(q))) return true;
+      if (getEffectivePosTags(item).some((p) => formatPosTagLabel(p).toLowerCase().includes(q))) {
+        return true;
+      }
       if (item.contexts.some((c) => c.sentence.toLowerCase().includes(q))) return true;
 
       if (item.lang === 'ja') {
@@ -153,7 +173,7 @@ export function LibraryView({
       if (sortBy === 'stability') return b.fsrs.stability - a.fsrs.stability;
       return b.updatedAt - a.updatedAt;
     });
-  }, [allItems, query, langFilter, statusFilter, linkedOnly, sortBy]);
+  }, [allItems, query, langFilter, posFilter, statusFilter, linkedOnly, sortBy]);
 
   const now = nowTick;
   const activeSortLabel = SORT_OPTIONS.find((o) => o.id === sortBy)?.label ?? '最近更新';
@@ -264,6 +284,47 @@ export function LibraryView({
               </button>
             </div>
           )}
+        </div>
+
+        {/* Horizontally Scrollable 6-Coarse POS Filter Strip (composes with language/status/cognate filters) */}
+        <div
+          role="group"
+          aria-label="按词性筛选"
+          data-testid="library-pos-filter-bar"
+          className="no-scrollbar flex items-center gap-1.5 overflow-x-auto scroll-smooth py-0.5"
+        >
+          <button
+            type="button"
+            data-testid="library-pos-all"
+            aria-pressed={posFilter === 'all'}
+            onClick={() => setPosFilter('all')}
+            className={`h-7 shrink-0 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium transition active:scale-95 ${
+              posFilter === 'all'
+                ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+            }`}
+          >
+            全部词性
+          </button>
+          {POS_COARSE_LIST.map((coarse) => {
+            const active = posFilter === coarse;
+            return (
+              <button
+                key={coarse}
+                type="button"
+                data-testid={`library-pos-${coarse}`}
+                aria-pressed={active}
+                onClick={() => setPosFilter(active ? 'all' : coarse)}
+                className={`h-7 shrink-0 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium transition active:scale-95 ${
+                  active
+                    ? 'border-[var(--en-border)] bg-[var(--en-soft)] font-semibold text-[var(--en-accent)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {coarse}
+              </button>
+            );
+          })}
         </div>
 
         {/* Status Tabs + Explicit Sort Dropdown Menu */}
@@ -435,6 +496,29 @@ export function LibraryView({
                   {/* Metadata Badges Row */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
                     <LangBadge lang={item.lang} size="xs" />
+
+                    {(() => {
+                      const posTags = getEffectivePosTags(item);
+                      return (
+                        <>
+                          {posTags.slice(0, 2).map((tag, idx) => (
+                            <span
+                              key={`${tag.coarse}-${tag.detail ?? ''}-${idx}`}
+                              title={formatPosTagLabel(tag)}
+                              data-testid="library-card-pos-badge"
+                              className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]"
+                            >
+                              {formatPosTagCompact(tag)}
+                            </span>
+                          ))}
+                          {posTags.length > 2 && (
+                            <span className="font-mono-tech text-[10px] text-[var(--text-muted)]">
+                              +{posTags.length - 2}
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
 
                     {item.status === 'inbox' && (
                       <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-medium text-amber-400">

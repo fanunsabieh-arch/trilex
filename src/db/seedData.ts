@@ -29,6 +29,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-ko-bunwigi', 'seed-en-vibe'],
       tags: ['高频', '同源汉字'],
+      pos: [{ coarse: '名词' }],
       meta: {
         kanji: '雰囲気',
         reading: 'ふんいき',
@@ -67,6 +68,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-ko-yaksok'],
       tags: ['同源汉字', '生活'],
+      pos: [{ coarse: '名词' }, { coarse: '动词', detail: 'サ変' }],
       meta: {
         kanji: '約束',
         reading: 'やくそく',
@@ -104,6 +106,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-en-nuance', 'seed-ko-nyuangseu'],
       tags: ['外来语', '三语同源'],
+      pos: [{ coarse: '名词' }],
       meta: {
         reading: 'ニュアンス',
         pitchAccent: '①',
@@ -141,6 +144,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: [],
       tags: ['高频动词'],
+      pos: [{ coarse: '动词', detail: '五段·自动' }],
       meta: {
         kanji: '気づく',
         reading: 'きづく',
@@ -180,6 +184,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-ko-junbi'],
       tags: ['同源汉字'],
+      pos: [{ coarse: '名词' }, { coarse: '动词', detail: 'サ変' }],
       meta: {
         kanji: '準備',
         reading: 'じゅんび',
@@ -219,6 +224,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-ja-nyuansu', 'seed-ko-nyuangseu'],
       tags: ['三语同源', '表达'],
+      pos: [{ coarse: '名词', detail: '可数/不可数' }],
       meta: {
         phonetic: '/ˈnjuː.ɑːns/',
         collocations: ['subtle nuance', 'capture the nuance', 'nuanced view'],
@@ -257,6 +263,10 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-ja-funiki', 'seed-ko-bunwigi'],
       tags: ['口语', '高频'],
+      pos: [
+        { coarse: '名词', detail: '可数名词' },
+        { coarse: '动词', detail: '不及物动词' },
+      ],
       meta: {
         phonetic: '/vaɪb/',
         collocations: ['good vibes', 'get a vibe from', 'vibe with someone'],
@@ -294,6 +304,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: [],
       tags: ['书面', '职场'],
+      pos: [{ coarse: '动词', detail: '及物动词' }],
       meta: {
         phonetic: '/ˈmɪt.ɪ.ɡeɪt/',
         collocations: ['mitigate risk', 'mitigating factor', 'mitigate the impact'],
@@ -332,6 +343,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: [],
       tags: ['短语'],
+      pos: [{ coarse: '短语' }],
       meta: {
         phonetic: '/teɪk fɔːr ˈɡræntɪd/',
         collocations: ['take someone for granted', 'take it for granted that...'],
@@ -369,6 +381,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: [],
       tags: ['文学'],
+      pos: [{ coarse: '形容词' }],
       meta: {
         phonetic: '/ɪˈfem.ər.əl/',
         collocations: ['ephemeral beauty', 'ephemeral content'],
@@ -409,6 +422,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-ja-funiki', 'seed-en-vibe'],
       tags: ['同源汉字', '高频'],
+      pos: [{ coarse: '名词', detail: '汉字词' }],
       meta: {
         baseForm: '분위기',
         actualPronunciation: '[부뉘기 / 분위기]',
@@ -447,6 +461,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-ja-yakusoku'],
       tags: ['同源汉字', '变音注意'],
+      pos: [{ coarse: '动词', detail: '活用词' }],
       meta: {
         baseForm: '약속하다',
         actualPronunciation: '[약쏘카다]',
@@ -484,6 +499,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-en-nuance', 'seed-ja-nyuansu'],
       tags: ['外来语', '三语同源'],
+      pos: [{ coarse: '名词', detail: '外来语' }],
       meta: {
         baseForm: '뉘앙스',
         actualPronunciation: '[뉘앙스]',
@@ -521,6 +537,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: [],
       tags: ['变音注意', '生活'],
+      pos: [{ coarse: '名词', detail: '固有词' }],
       meta: {
         baseForm: '국물',
         actualPronunciation: '[궁물]',
@@ -558,6 +575,7 @@ export function createSeedVocabItems(now: number = Date.now()): VocabItem[] {
       ],
       linkedIds: ['seed-ja-jyunbi'],
       tags: ['同源汉字'],
+      pos: [{ coarse: '动词', detail: '活用词' }],
       meta: {
         baseForm: '준비하다',
         actualPronunciation: '[준비하다]',
